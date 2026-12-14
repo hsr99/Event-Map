@@ -3,10 +3,13 @@ import { AnimatePresence, MotionConfig } from 'framer-motion';
 import { BrowserRouter, Routes, Route, useLocation } from 'react-router-dom';
 import GlobalHeader from './components/GlobalHeader';
 import MobileTabBar from './components/MobileTabBar';
+import SiteFooter from './components/SiteFooter';
 import EventsProvider from './data/EventsProvider';
+import UserProvider from './data/UserProvider';
 import LandingView from './views/LandingView';
 import UnifiedEventsDirectory from './components/UnifiedEventsDirectory';
 import SubmitPosterView from './views/SubmitPosterView';
+import ProfileView from './views/ProfileView';
 import AdminView from './views/AdminView';
 import ErrorBoundary from './components/ErrorBoundary';
 
@@ -32,6 +35,10 @@ function AnimatedRoutes({ theme, toggleTheme }) {
         <Route
           path="/submit"
           element={<SubmitPosterView theme={theme} onToggleTheme={toggleTheme} />}
+        />
+        <Route
+          path="/profile"
+          element={<ProfileView theme={theme} onToggleTheme={toggleTheme} />}
         />
         {/* Review desk: not linked anywhere, password-protected by the API */}
         <Route path="/admin" element={<AdminView theme={theme} />} />
@@ -59,18 +66,23 @@ export default function App() {
 
   return (
     <EventsProvider>
+    <UserProvider>
     <BrowserRouter>
       <MotionConfig reducedMotion="user">
         <div className="flex min-h-svh flex-col overflow-x-clip bg-ivory text-ink transition-colors duration-200 dark:bg-ink dark:text-bone">
           <GlobalHeader theme={theme} onToggleTheme={toggleTheme} />
           {/* Bottom padding on phones keeps content clear of the fixed tab bar */}
-          <div className="flex-1 pb-[calc(4rem+env(safe-area-inset-bottom))] sm:pb-0">
-            <AnimatedRoutes theme={theme} toggleTheme={toggleTheme} />
+          <div className="flex flex-1 flex-col pb-[calc(4rem+env(safe-area-inset-bottom))] sm:pb-0">
+            <div className="flex-1">
+              <AnimatedRoutes theme={theme} toggleTheme={toggleTheme} />
+            </div>
+            <SiteFooter />
           </div>
           <MobileTabBar />
         </div>
       </MotionConfig>
     </BrowserRouter>
+    </UserProvider>
     </EventsProvider>
   );
 }

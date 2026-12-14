@@ -137,7 +137,7 @@ export default function LandingView({ theme, onToggleTheme }) {
           </motion.p>
 
           <motion.p variants={item} className="mt-6 max-w-sm leading-relaxed text-muted">
-            An unhurried guide to the city after dark — concerts, supper clubs, gallery openings and match nights,
+            An unhurried guide to the city after dark: concerts, supper clubs, gallery openings and match nights,
             gathered from Royapuram to Sholinganallur.
           </motion.p>
 

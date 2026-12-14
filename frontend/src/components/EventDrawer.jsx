@@ -1,7 +1,9 @@
-import { useEffect } from 'react';
-import { motion } from 'framer-motion';
-import { ArrowUpRight, Phone, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { AnimatePresence, motion } from 'framer-motion';
+import { ArrowUpRight, Bookmark, ExternalLink, Maximize2, Phone, X, ZoomIn, ZoomOut } from 'lucide-react';
 import EventImage from './EventImage';
+import { useUser } from '../data/userContext';
 import { formatLongDate, formatPrice, formatTimeRange } from '../lib/format';
 
 const EASE = [0.32, 0.72, 0, 1];
@@ -43,11 +45,24 @@ const safeLink = (url) => {
 };
 
 export default function EventDrawer({ event, onClose }) {
+  const { isSaved, toggleSaved } = useUser();
+  const saved = isSaved(event.id);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [zoomed, setZoomed] = useState(false);
+
   const action = contactAction(event);
   const priceTone = event.isFree ? 'text-teal-700 dark:text-teal-400' : 'text-yellow-700 dark:text-yellow-500';
 
   useEffect(() => {
-    const onKeyDown = (e) => e.key === 'Escape' && onClose();
+    const onKeyDown = (e) => {
+      if (e.key !== 'Escape') return;
+      if (lightboxOpen) {
+        setLightboxOpen(false);
+        setZoomed(false);
+      } else {
+        onClose();
+      }
+    };
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     window.addEventListener('keydown', onKeyDown);
@@ -55,7 +70,7 @@ export default function EventDrawer({ event, onClose }) {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [onClose]);
+  }, [onClose, lightboxOpen]);
 
   const details = [
     ['Venue', event.venue],
@@ -64,6 +79,11 @@ export default function EventDrawer({ event, onClose }) {
     ['Timings', formatTimeRange(event.date, event.end_date)],
     ['Admission', event.isFree ? 'Free entry' : `${formatPrice(event)} per guest`],
   ];
+
+  const closeLightbox = () => {
+    setLightboxOpen(false);
+    setZoomed(false);
+  };
 
   return (
     <>
@@ -89,19 +109,56 @@ export default function EventDrawer({ event, onClose }) {
       >
         <div className="flex items-center justify-between border-b border-line px-6 py-4 sm:px-10">
           <p className="text-[11px] uppercase tracking-[0.3em] text-muted">Event details</p>
-          <button
-            type="button"
-            onClick={onClose}
-            autoFocus
-            aria-label="Close details"
-            className="cursor-pointer grid size-9 place-items-center border border-line transition-colors hover:border-ink/40 focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-teal-600 dark:hover:border-bone/40"
-          >
-            <X className="size-4" strokeWidth={1.25} />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => toggleSaved(event.id)}
+              aria-pressed={saved}
+              aria-label={saved ? 'Remove from saved events' : 'Save event to profile'}
+              title={saved ? 'Saved in your profile' : 'Save to profile'}
+              className={`cursor-pointer inline-flex h-9 items-center gap-2 border px-3 text-[11px] uppercase tracking-[0.2em] transition-colors focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-teal-600 ${
+                saved
+                  ? 'border-yellow-600/60 bg-yellow-600/10 text-yellow-700 dark:border-yellow-500/60 dark:bg-yellow-500/10 dark:text-yellow-400'
+                  : 'border-line text-muted hover:border-ink/40 hover:text-ink dark:hover:border-bone/40 dark:hover:text-bone'
+              }`}
+            >
+              <Bookmark className={`size-3.5 ${saved ? 'fill-current' : ''}`} strokeWidth={1.5} />
+              <span>{saved ? 'Saved' : 'Save'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              autoFocus
+              aria-label="Close details"
+              className="cursor-pointer grid size-9 place-items-center border border-line transition-colors hover:border-ink/40 focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-teal-600 dark:hover:border-bone/40"
+            >
+              <X className="size-4" strokeWidth={1.25} />
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto">
-          <EventImage event={event} className="aspect-[16/10]" />
+          {event.image_url ? (
+            <button
+              type="button"
+              onClick={() => setLightboxOpen(true)}
+              aria-label={`View full poster for ${event.title}`}
+              className="group relative block w-full cursor-zoom-in overflow-hidden text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-teal-500"
+            >
+              <EventImage
+                event={event}
+                className="aspect-[16/10]"
+                imgClassName="transition-transform duration-500 ease-out group-hover:scale-[1.03]"
+              />
+              <span className="pointer-events-none absolute inset-0 bg-gradient-to-t from-ink/45 via-transparent to-transparent opacity-60 transition-opacity duration-300 group-hover:opacity-90" />
+              <span className="pointer-events-none absolute bottom-3 right-3 inline-flex items-center gap-1.5 border border-bone/25 bg-ink/80 px-3 py-1.5 text-[11px] uppercase tracking-[0.18em] text-bone backdrop-blur-md transition-transform duration-300 group-hover:scale-[1.03]">
+                <Maximize2 className="size-3 text-yellow-400" strokeWidth={1.75} />
+                View full poster
+              </span>
+            </button>
+          ) : (
+            <EventImage event={event} className="aspect-[16/10]" />
+          )}
 
           <motion.div
             initial={{ opacity: 0, y: 16 }}
@@ -160,6 +217,94 @@ export default function EventDrawer({ event, onClose }) {
           )}
         </div>
       </motion.aside>
+
+      {/* Full-poster Lightbox */}
+      {createPortal(
+        <AnimatePresence>
+          {lightboxOpen && event.image_url && (
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Full poster for ${event.title}`}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.22 }}
+              onClick={closeLightbox}
+              className="fixed inset-0 z-[70] flex flex-col justify-between bg-ink/92 p-4 backdrop-blur-xl sm:p-6"
+            >
+              {/* Lightbox Top Bar */}
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="mx-auto flex w-full max-w-5xl items-center justify-between gap-4 text-bone"
+              >
+                <div className="min-w-0">
+                  <p className="truncate font-display text-2xl leading-none tracking-[0.04em] sm:text-3xl">
+                    {event.title}
+                  </p>
+                  <p className="mt-1 truncate text-xs italic text-bone/65">
+                    {formatLongDate(event.date)} · {event.venue}
+                  </p>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setZoomed((z) => !z)}
+                    aria-label={zoomed ? 'Zoom out' : 'Zoom in'}
+                    className="cursor-pointer grid size-9 place-items-center border border-bone/20 text-bone/80 transition-colors hover:border-bone/50 hover:text-bone"
+                  >
+                    {zoomed ? <ZoomOut className="size-4" strokeWidth={1.5} /> : <ZoomIn className="size-4" strokeWidth={1.5} />}
+                  </button>
+                  <a
+                    href={event.image_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="Open original poster in new tab"
+                    title="Open original"
+                    className="grid size-9 place-items-center border border-bone/20 text-bone/80 transition-colors hover:border-bone/50 hover:text-bone"
+                  >
+                    <ExternalLink className="size-4" strokeWidth={1.5} />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={closeLightbox}
+                    aria-label="Close full poster"
+                    className="cursor-pointer grid size-9 place-items-center border border-bone/20 text-bone/80 transition-colors hover:border-bone/50 hover:text-bone"
+                  >
+                    <X className="size-4" strokeWidth={1.5} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Poster Image Stage */}
+              <div className="my-4 flex flex-1 items-center justify-center overflow-auto">
+                <motion.img
+                  src={event.image_url}
+                  alt={event.title}
+                  initial={{ scale: 0.94, opacity: 0 }}
+                  animate={{ scale: zoomed ? 1.65 : 1, opacity: 1 }}
+                  exit={{ scale: 0.96, opacity: 0 }}
+                  transition={{ duration: 0.28, ease: EASE }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setZoomed((z) => !z);
+                  }}
+                  className={`max-h-[78vh] max-w-[92vw] border border-bone/15 object-contain shadow-2xl transition-[cursor] ${
+                    zoomed ? 'cursor-zoom-out' : 'cursor-zoom-in'
+                  }`}
+                />
+              </div>
+
+              {/* Subtle Hint */}
+              <p className="text-center text-[11px] uppercase tracking-[0.26em] text-bone/50">
+                Click poster to {zoomed ? 'reset zoom' : 'zoom in'} · Press Esc to close
+              </p>
+            </motion.div>
+          )}
+        </AnimatePresence>,
+        document.body,
+      )}
     </>
   );
 }

@@ -5,7 +5,7 @@ import { useEffect } from 'react';
 // previews don't, so they always get the defaults in index.html.)
 export const SITE_URL = 'https://chennai-events-map.vercel.app';
 export const SITE_NAME = 'Gathr';
-export const DEFAULT_TITLE = 'Events in Chennai & things to do this week | Gathr';
+export const DEFAULT_TITLE = 'Gathr | Chennai Event Map';
 export const DEFAULT_DESCRIPTION =
   "Things to do in Chennai this week: concerts, gigs, meetups, workshops, college culturals and screenings, all on one live map. Add your event by dropping its poster.";
 

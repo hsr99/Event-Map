@@ -772,6 +772,7 @@ export default function UnifiedEventsDirectory({ theme, onToggleTheme }) {
       <AnimatePresence>
         {isCategoryOverlayOpen && (
           <CategoryBentoOverlay
+            activeCategory={activeCategory}
             onSelectCategory={(categoryId) => setActiveCategory(categoryId)}
             onClose={() => setIsCategoryOverlayOpen(false)}
           />
