@@ -5,5 +5,7 @@ python-multipart
 python-dotenv
 pillow
 supabase
+httpx
+beautifulsoup4
 openai          # Groq is called through its OpenAI-compatible API
 google-genai    # Gemini fallback (optional)

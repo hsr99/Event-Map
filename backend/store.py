@@ -11,6 +11,8 @@ Configuration (in the repo-root .env):
 """
 import os
 import re
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -42,8 +44,12 @@ WRITABLE_EVENT_FIELDS = (
 REQUIRED_TO_PUBLISH = ("title", "category", "venue", "area", "date", "lat", "lng")
 ADMIN_SELECT = (
     f"{EVENT_COLUMNS},"
-    "submissions(source,submitter_contact,poster_path,poster_fingerprint,extracted_data,created_at)"
+    "submissions(source,source_url,submitter_contact,poster_path,poster_fingerprint,extracted_data,created_at)"
 )
+
+SCRAPE_KINDS = ("web", "instagram")
+SCRAPE_RUN_STATUSES = ("queued", "running", "done", "failed", "blocked", "cancelled")
+WRITABLE_SOURCE_FIELDS = ("name", "target", "link_pattern", "enabled", "auto_publish", "notes")
 
 
 class StoreNotConfigured(RuntimeError):
@@ -168,6 +174,21 @@ def find_duplicates(
     return dedupe.find_matches(event, fingerprint, candidates, exclude_id=exclude_id)
 
 
+def find_submission_by_source_url(source_url: str) -> Optional[Dict[str, Any]]:
+    if not source_url:
+        return None
+    rows = (
+        client().table("submissions").select("id,event_id,events(status)")
+        .eq("source_url", source_url).limit(1).execute().data
+    )
+    if not rows:
+        return None
+    row = rows[0]
+    event = row.pop("events", None) or {}
+    row["status"] = event.get("status") if isinstance(event, dict) else None
+    return row
+
+
 def create_event(
     event: Dict[str, Any],
     *,
@@ -175,6 +196,7 @@ def create_event(
     poster: Optional[PosterInfo] = None,
     extracted_data: Any = None,
     submitter_contact: Optional[str] = None,
+    source_url: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Insert an event plus its private submission record.
 
@@ -191,16 +213,19 @@ def create_event(
     row.setdefault("status", "review")
 
     created = client().table("events").insert(row).execute().data[0]
+    sub_row: Dict[str, Any] = {
+        "event_id": created["id"],
+        "source": source,
+        "submitter_contact": submitter_contact or None,
+        "poster_path": poster.storage_path if poster else None,
+        "poster_hash": poster.sha256 if poster else None,
+        "poster_fingerprint": poster.fingerprint if poster else None,
+        "extracted_data": extracted_data,
+    }
+    if source_url:
+        sub_row["source_url"] = source_url
     try:
-        client().table("submissions").insert({
-            "event_id": created["id"],
-            "source": source,
-            "submitter_contact": submitter_contact or None,
-            "poster_path": poster.storage_path if poster else None,
-            "poster_hash": poster.sha256 if poster else None,
-            "poster_fingerprint": poster.fingerprint if poster else None,
-            "extracted_data": extracted_data,
-        }).execute()
+        client().table("submissions").insert(sub_row).execute()
     except Exception:
         # No cross-table transactions over the REST API: undo the event so a
         # failed submission record doesn't leave an orphan behind.
@@ -319,3 +344,207 @@ def insert_report(event_id: int, reason: str, reporter_ip_hash: str = "") -> int
         "reporter_ip_hash": reporter_ip_hash or None,
     }).execute().data
     return rows[0]["id"]
+
+
+# --------------------------------------------------------------------------- #
+# Scraping: sources, runs, seen URLs, local agent heartbeats
+# --------------------------------------------------------------------------- #
+def list_scrape_sources(kind: Optional[str] = None, enabled_only: bool = False) -> List[Dict[str, Any]]:
+    q = client().table("scrape_sources").select("*")
+    if kind:
+        q = q.eq("kind", kind)
+    if enabled_only:
+        q = q.eq("enabled", True)
+    return q.order("kind").order("name").execute().data
+
+
+def get_scrape_source(source_id: int) -> Optional[Dict[str, Any]]:
+    rows = client().table("scrape_sources").select("*").eq("id", source_id).limit(1).execute().data
+    return rows[0] if rows else None
+
+
+def create_scrape_source(
+    *,
+    kind: str,
+    name: str,
+    target: str,
+    link_pattern: Optional[str] = None,
+    enabled: bool = False,
+    auto_publish: bool = False,
+    notes: Optional[str] = None,
+) -> Dict[str, Any]:
+    if kind not in SCRAPE_KINDS:
+        raise ValueError(f"Unknown source kind: {kind!r}")
+    row = {
+        "kind": kind,
+        "name": name,
+        "target": target,
+        "link_pattern": link_pattern or None,
+        "enabled": bool(enabled),
+        "auto_publish": bool(auto_publish),
+        "notes": notes or None,
+    }
+    return client().table("scrape_sources").insert(row).execute().data[0]
+
+
+def upsert_scrape_source(
+    *,
+    kind: str,
+    name: str,
+    target: str,
+    link_pattern: Optional[str] = None,
+    enabled: bool = False,
+    auto_publish: bool = False,
+    notes: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Insert a source if (kind, target) does not exist yet; leave existing settings untouched."""
+    existing = (
+        client().table("scrape_sources").select("*")
+        .eq("kind", kind).eq("target", target).limit(1).execute().data
+    )
+    if existing:
+        return existing[0]
+    return create_scrape_source(
+        kind=kind, name=name, target=target, link_pattern=link_pattern,
+        enabled=enabled, auto_publish=auto_publish, notes=notes,
+    )
+
+
+def update_scrape_source(source_id: int, fields: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    row = {k: v for k, v in fields.items() if k in WRITABLE_SOURCE_FIELDS}
+    if row:
+        client().table("scrape_sources").update(row).eq("id", source_id).execute()
+    return get_scrape_source(source_id)
+
+
+def touch_source_last_run(source_id: int, when: Optional[datetime] = None) -> None:
+    ts = (when or datetime.now(timezone.utc)).isoformat()
+    client().table("scrape_sources").update({"last_run_at": ts}).eq("id", source_id).execute()
+
+
+def delete_scrape_source(source_id: int) -> bool:
+    if not get_scrape_source(source_id):
+        return False
+    client().table("scrape_sources").delete().eq("id", source_id).execute()
+    return True
+
+
+def create_scrape_run(
+    *,
+    kind: str,
+    source_id: Optional[int] = None,
+    trigger: str = "manual",
+    status: str = "queued",
+) -> Dict[str, Any]:
+    row: Dict[str, Any] = {
+        "kind": kind,
+        "source_id": source_id,
+        "trigger": trigger,
+        "status": status,
+    }
+    if status == "running":
+        row["started_at"] = datetime.now(timezone.utc).isoformat()
+    return client().table("scrape_runs").insert(row).execute().data[0]
+
+
+def get_scrape_run(run_id: int) -> Optional[Dict[str, Any]]:
+    rows = client().table("scrape_runs").select("*").eq("id", run_id).limit(1).execute().data
+    return rows[0] if rows else None
+
+
+def list_scrape_runs(limit: int = 50, kind: Optional[str] = None) -> List[Dict[str, Any]]:
+    q = client().table("scrape_runs").select("*,scrape_sources(name,target)")
+    if kind:
+        q = q.eq("kind", kind)
+    rows = q.order("queued_at", desc=True).limit(limit).execute().data
+    for row in rows:
+        src = row.pop("scrape_sources", None)
+        if isinstance(src, list):
+            src = src[0] if src else None
+        row["source_name"] = (src or {}).get("name")
+        row["source_target"] = (src or {}).get("target")
+    return rows
+
+
+def update_scrape_run(run_id: int, fields: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    rows = client().table("scrape_runs").update(fields).eq("id", run_id).execute().data
+    return rows[0] if rows else None
+
+
+def latest_runs_by_source() -> Dict[int, Dict[str, Any]]:
+    """Most recent run per source_id, for badges in the Sources tab."""
+    rows = (
+        client().table("scrape_runs")
+        .select("id,source_id,status,found,added,published,skipped,queued_at,finished_at,error")
+        .not_.is_("source_id", "null")
+        .order("queued_at", desc=True)
+        .limit(500)
+        .execute()
+        .data
+    )
+    by_source: Dict[int, Dict[str, Any]] = {}
+    for row in rows:
+        sid = row.get("source_id")
+        if sid is not None and sid not in by_source:
+            by_source[sid] = row
+    return by_source
+
+
+def is_url_seen(url: str, max_age_days: int = 14) -> bool:
+    if not url:
+        return False
+    rows = client().table("scrape_seen").select("seen_at").eq("url", url).limit(1).execute().data
+    if not rows:
+        return False
+    try:
+        seen_at = datetime.fromisoformat(str(rows[0]["seen_at"]).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return seen_at >= datetime.now(timezone.utc) - timedelta(days=max_age_days)
+
+
+def mark_url_seen(url: str, source_id: Optional[int], outcome: str, reason: str = "") -> None:
+    if not url:
+        return
+    client().table("scrape_seen").upsert(
+        {
+            "url": url,
+            "source_id": source_id,
+            "outcome": outcome,
+            "reason": reason[:300] if reason else None,
+            "seen_at": datetime.now(timezone.utc).isoformat(),
+        },
+        on_conflict="url",
+    ).execute()
+
+
+def heartbeat_agent(name: str) -> Dict[str, Any]:
+    now = datetime.now(timezone.utc).isoformat()
+    return client().table("scrape_agents").upsert({"name": name, "last_seen": now}, on_conflict="name").execute().data[0]
+
+
+def get_agent(name: str) -> Optional[Dict[str, Any]]:
+    rows = client().table("scrape_agents").select("*").eq("name", name).limit(1).execute().data
+    return rows[0] if rows else None
+
+
+def suggested_instagram_accounts(limit: int = 15) -> List[Dict[str, Any]]:
+    """Distinct organiser Instagram handles seen on events that aren't watched yet."""
+    watched = {
+        (s.get("target") or "").lower()
+        for s in list_scrape_sources(kind="instagram")
+    }
+    rows = (
+        client().table("events")
+        .select("instagram")
+        .not_.is_("instagram", "null")
+        .limit(2000)
+        .execute()
+        .data
+    )
+    counts: Counter = Counter()
+    for row in rows:
+        handle = (row.get("instagram") or "").strip().lstrip("@").lower()
+        if handle and handle not in watched:
+            counts[handle] += 1
+    return [{"handle": h, "event_count": c} for h, c in counts.most_common(limit)]
