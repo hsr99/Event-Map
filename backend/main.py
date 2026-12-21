@@ -11,14 +11,18 @@ protected by ADMIN_TOKEN).
 """
 import hashlib
 import hmac
+import html
 import os
+import re
 from datetime import datetime
 from typing import Any, Dict, Optional, Tuple
 
+import httpx
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel
 
 from backend import dedupe, store
@@ -27,6 +31,7 @@ from backend.extractor import extract_poster_details
 from backend.geocoder import resolve_venue_coordinates
 from backend.posters import MAX_POSTER_BYTES, InvalidPoster, inspect_poster
 from backend.ratelimit import client_ip, enforce, limiter
+from backend.scrapers import runs as scrape_runs
 
 app = FastAPI(
     title="Gathr Chennai Event Map API",
@@ -198,6 +203,97 @@ def describe_missing(fields) -> str:
         if name not in names:
             names.append(name)
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+# --------------------------------------------------------------------------- #
+# Root index (clickable endpoint directory)
+# --------------------------------------------------------------------------- #
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+def api_index():
+    """Clickable list of all API endpoints; direct-navigates GET routes and opens others in /docs."""
+    method_colors = {
+        "GET": "#2dd4bf",
+        "POST": "#eab308",
+        "PATCH": "#38bdf8",
+        "PUT": "#38bdf8",
+        "DELETE": "#f43f5e",
+    }
+
+    public_rows, admin_rows = [], []
+    for route in app.routes:
+        if not isinstance(route, APIRoute) or not route.include_in_schema:
+            continue
+        methods = sorted(m for m in (route.methods or set()) if m not in ("HEAD", "OPTIONS"))
+        doc = (route.description or route.summary or "").strip().splitlines()
+        desc = doc[0] if doc else ""
+        is_admin = route.path.startswith("/api/admin")
+        for method in methods:
+            can_open_directly = method == "GET" and "{" not in route.path and not is_admin
+            href = route.path if can_open_directly else f"/docs#/default/{route.unique_id}"
+            hint = "Open" if can_open_directly else "Try in /docs"
+            color = method_colors.get(method, "#a1a1aa")
+            row_html = (
+                f'<a class="row" href="{html.escape(href)}">'
+                f'<span class="method" style="color:{color};border-color:{color}44">{html.escape(method)}</span>'
+                f'<span class="path">{html.escape(route.path)}</span>'
+                f'<span class="desc">{html.escape(desc)}</span>'
+                f'<span class="hint">{hint} &rarr;</span>'
+                f"</a>"
+            )
+            (admin_rows if is_admin else public_rows).append(row_html)
+
+    docs_rows = [
+        '<a class="row" href="/docs"><span class="method" style="color:#2dd4bf;border-color:#2dd4bf44">GET</span>'
+        '<span class="path">/docs</span><span class="desc">Interactive Swagger UI</span><span class="hint">Open &rarr;</span></a>',
+        '<a class="row" href="/redoc"><span class="method" style="color:#2dd4bf;border-color:#2dd4bf44">GET</span>'
+        '<span class="path">/redoc</span><span class="desc">ReDoc API reference</span><span class="hint">Open &rarr;</span></a>',
+        '<a class="row" href="/openapi.json"><span class="method" style="color:#2dd4bf;border-color:#2dd4bf44">GET</span>'
+        '<span class="path">/openapi.json</span><span class="desc">OpenAPI schema (JSON)</span><span class="hint">Open &rarr;</span></a>',
+    ]
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="icon" href="data:," />
+  <title>{html.escape(app.title)}</title>
+  <style>
+    body {{ margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; background: #0b0d10; color: #eceae4; }}
+    main {{ max-width: 860px; margin: 0 auto; padding: 48px 20px 72px; }}
+    h1 {{ margin: 0 0 6px; font-size: 26px; letter-spacing: -0.02em; }}
+    .sub {{ margin: 0 0 32px; color: #9ca3af; font-size: 14px; }}
+    h2 {{ margin: 28px 0 10px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.14em; color: #9ca3af; }}
+    .list {{ display: flex; flex-direction: column; border: 1px solid #22262e; border-radius: 10px; overflow: hidden; }}
+    .row {{ display: grid; grid-template-columns: 74px minmax(180px, auto) 1fr auto; gap: 14px; align-items: center;
+            padding: 12px 16px; text-decoration: none; color: inherit; background: #12151b; border-bottom: 1px solid #1d2129; }}
+    .row:last-child {{ border-bottom: none; }}
+    .row:hover {{ background: #181c24; }}
+    .method {{ font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11px; font-weight: 700;
+               text-align: center; padding: 3px 6px; border: 1px solid; border-radius: 5px; }}
+    .path {{ font-family: ui-monospace, SFMono-Regular, monospace; font-size: 14px; color: #f8fafc; }}
+    .desc {{ font-size: 13px; color: #9ca3af; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+    .hint {{ font-size: 12px; color: #6b7280; white-space: nowrap; }}
+    .row:hover .hint {{ color: #2dd4bf; }}
+    @media (max-width: 640px) {{
+      .row {{ grid-template-columns: 64px 1fr auto; }}
+      .desc {{ display: none; }}
+    }}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>{html.escape(app.title)}</h1>
+    <p class="sub">v{html.escape(app.version)} &middot; Click any endpoint to open it or jump to its interactive form in Swagger UI.</p>
+    <h2>Public Endpoints</h2>
+    <div class="list">{"".join(public_rows)}</div>
+    <h2>Admin Endpoints (Bearer ADMIN_TOKEN)</h2>
+    <div class="list">{"".join(admin_rows)}</div>
+    <h2>Documentation</h2>
+    <div class="list">{"".join(docs_rows)}</div>
+  </main>
+</body>
+</html>"""
 
 
 # --------------------------------------------------------------------------- #
@@ -505,8 +601,8 @@ def admin_edit_event(event_id: int, edit: EventEdit):
         price = given.get("price", current.get("price")) or 0
         if price < 0:
             raise HTTPException(status_code=422, detail="Price can't be negative.")
-        free = given.get("is_free", current.get("is_free"))
-        fields["price"], fields["is_free"] = (0, True) if free or price == 0 else (price, False)
+        free = bool(given["is_free"]) if "is_free" in given else (price == 0)
+        fields["price"], fields["is_free"] = (0, True) if free else (price, False)
 
     if "lat" in given or "lng" in given:
         lat, lng = given.get("lat"), given.get("lng")
@@ -550,3 +646,225 @@ def admin_delete_event(event_id: int):
     if not store.delete_event(event_id):
         raise HTTPException(status_code=404, detail="Event not found")
     return {"ok": True}
+
+
+# --------------------------------------------------------------------------- #
+# Admin scraping controls (Sources, Runs, Scrape now, Local helper status)
+# --------------------------------------------------------------------------- #
+class SourceCreate(BaseModel):
+    kind: str
+    name: str
+    target: str
+    link_pattern: Optional[str] = None
+    enabled: bool = False
+    auto_publish: bool = False
+    notes: Optional[str] = None
+
+
+class SourceEdit(BaseModel):
+    name: Optional[str] = None
+    target: Optional[str] = None
+    link_pattern: Optional[str] = None
+    enabled: Optional[bool] = None
+    auto_publish: Optional[bool] = None
+    notes: Optional[str] = None
+
+
+class RunTrigger(BaseModel):
+    kind: str
+
+
+def _clean_source_target(kind: str, raw: str) -> str:
+    if kind == "web":
+        url = normalize_link(raw)
+        if not url:
+            raise HTTPException(status_code=422, detail="Website target must be a valid http(s) URL.")
+        return url
+    if kind == "instagram":
+        handle = normalize_instagram(raw)
+        if not handle:
+            raise HTTPException(status_code=422, detail="Instagram target must be a valid @handle or profile URL.")
+        return handle.lower()
+    raise HTTPException(status_code=422, detail="Source kind must be 'web' or 'instagram'.")
+
+
+def _clean_link_pattern(pattern: Optional[str]) -> Optional[str]:
+    text = (pattern or "").strip()
+    if not text:
+        return None
+    if len(text) > 300:
+        raise HTTPException(status_code=422, detail="Link pattern must be at most 300 characters.")
+    try:
+        re.compile(text)
+    except re.error as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid link pattern regex: {exc}") from exc
+    return text
+
+
+def _cooldown_payload() -> Optional[Dict[str, Any]]:
+    cd = scrape_runs.instagram_cooldown_left()
+    if not cd:
+        return None
+    left, reason = cd
+    return {
+        "seconds": int(left.total_seconds()),
+        "label": scrape_runs.format_duration(left),
+        "reason": reason,
+    }
+
+
+def _github_dispatch_config() -> Tuple[str, str]:
+    token = os.environ.get("GITHUB_DISPATCH_TOKEN", "").strip()
+    repo = os.environ.get("GITHUB_REPO", "").strip()
+    if not token or not repo:
+        raise HTTPException(
+            status_code=503,
+            detail="Website 'Scrape now' isn't set up yet (set GITHUB_DISPATCH_TOKEN and GITHUB_REPO on Render).",
+        )
+    return token, repo
+
+
+def _dispatch_web_workflow(run_id: int, token: str, repo: str) -> None:
+    url = f"https://api.github.com/repos/{repo}/actions/workflows/scrape-web.yml/dispatches"
+    try:
+        resp = httpx.post(
+            url,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+            json={"ref": "main", "inputs": {"run_id": str(run_id)}},
+            timeout=15,
+        )
+        resp.raise_for_status()
+    except httpx.HTTPError as exc:
+        scrape_runs.finish(run_id, status="cancelled", error=f"GitHub dispatch failed: {exc}")
+        raise HTTPException(status_code=502, detail=f"Couldn't start GitHub Actions workflow: {exc}") from exc
+
+
+def _trigger_scrape(kind: str, source_id: Optional[int] = None) -> Dict[str, Any]:
+    if kind not in store.SCRAPE_KINDS:
+        raise HTTPException(status_code=422, detail="Kind must be 'web' or 'instagram'.")
+
+    if kind == "web":
+        token, repo = _github_dispatch_config()
+        run_row = scrape_runs.enqueue("web", source_id=source_id, trigger="manual")
+        _dispatch_web_workflow(run_row["id"], token, repo)
+        return {"run": run_row, "message": "Started on GitHub Actions. Check the Runs tab in a moment."}
+
+    # Instagram: enforce cooldown and queue for the local helper on your computer.
+    cd = scrape_runs.instagram_cooldown_left()
+    if cd:
+        left, reason = cd
+        raise HTTPException(
+            status_code=429,
+            detail=f"{reason} Wait {scrape_runs.format_duration(left)} before starting another Instagram scrape.",
+        )
+    run_row = scrape_runs.enqueue("instagram", source_id=source_id, trigger="manual")
+    agent = scrape_runs.agent_status()
+    msg = (
+        "Queued for your local helper (starts within 1 minute)."
+        if agent["online"]
+        else "Queued. Your local helper looks offline right now; it will run once your computer is on."
+    )
+    return {"run": run_row, "message": msg, "agent": agent}
+
+
+@app.get("/api/admin/sources", dependencies=[Depends(require_admin)])
+def admin_list_sources():
+    sources = store.list_scrape_sources()
+    latest = store.latest_runs_by_source()
+    for src in sources:
+        src["last_run"] = latest.get(src["id"])
+    return {
+        "sources": sources,
+        "suggested_instagram": store.suggested_instagram_accounts(),
+        "agent": scrape_runs.agent_status(),
+        "instagram_cooldown": _cooldown_payload(),
+    }
+
+
+@app.post("/api/admin/sources", status_code=201, dependencies=[Depends(require_admin)])
+def admin_create_source(body: SourceCreate):
+    kind = (body.kind or "").strip().lower()
+    target = _clean_source_target(kind, body.target)
+    name = clean_text(body.name, "Name", 120) or (f"@{target}" if kind == "instagram" else target)
+    link_pattern = _clean_link_pattern(body.link_pattern) if kind == "web" else None
+    notes = clean_text(body.notes, "Notes", 500) or None
+    try:
+        return store.create_scrape_source(
+            kind=kind,
+            name=name,
+            target=target,
+            link_pattern=link_pattern,
+            enabled=body.enabled,
+            auto_publish=body.auto_publish,
+            notes=notes,
+        )
+    except Exception as exc:
+        if "duplicate" in str(exc).lower() or "23505" in str(exc):
+            raise HTTPException(status_code=409, detail="That source is already in your list.") from exc
+        raise
+
+
+@app.patch("/api/admin/sources/{source_id}", dependencies=[Depends(require_admin)])
+def admin_update_source(source_id: int, edit: SourceEdit):
+    current = store.get_scrape_source(source_id)
+    if not current:
+        raise HTTPException(status_code=404, detail="Source not found.")
+    given = edit.model_dump(exclude_unset=True)
+    fields: Dict[str, Any] = {}
+    if "name" in given:
+        fields["name"] = clean_text(given["name"], "Name", 120, required=True)
+    if "target" in given:
+        fields["target"] = _clean_source_target(current["kind"], given["target"] or "")
+    if "link_pattern" in given:
+        fields["link_pattern"] = _clean_link_pattern(given["link_pattern"])
+    if "enabled" in given:
+        fields["enabled"] = bool(given["enabled"])
+    if "auto_publish" in given:
+        fields["auto_publish"] = bool(given["auto_publish"])
+    if "notes" in given:
+        fields["notes"] = clean_text(given["notes"], "Notes", 500) or None
+    updated = store.update_scrape_source(source_id, fields)
+    latest = store.latest_runs_by_source()
+    if updated:
+        updated["last_run"] = latest.get(source_id)
+    return updated
+
+
+@app.delete("/api/admin/sources/{source_id}", dependencies=[Depends(require_admin)])
+def admin_delete_source(source_id: int):
+    if not store.delete_scrape_source(source_id):
+        raise HTTPException(status_code=404, detail="Source not found.")
+    return {"ok": True}
+
+
+@app.post("/api/admin/sources/{source_id}/run", status_code=202, dependencies=[Depends(require_admin)])
+def admin_run_source(source_id: int):
+    source = store.get_scrape_source(source_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="Source not found.")
+    return _trigger_scrape(source["kind"], source_id=source_id)
+
+
+@app.post("/api/admin/runs", status_code=202, dependencies=[Depends(require_admin)])
+def admin_run_all(body: RunTrigger):
+    kind = (body.kind or "").strip().lower()
+    return _trigger_scrape(kind, source_id=None)
+
+
+@app.get("/api/admin/runs", dependencies=[Depends(require_admin)])
+def admin_list_runs(limit: int = Query(50, ge=1, le=200), kind: Optional[str] = Query(None)):
+    if kind and kind not in store.SCRAPE_KINDS:
+        raise HTTPException(status_code=422, detail="Unknown kind.")
+    return store.list_scrape_runs(limit=limit, kind=kind)
+
+
+@app.get("/api/admin/agent", dependencies=[Depends(require_admin)])
+def admin_agent_status():
+    return {
+        **scrape_runs.agent_status(),
+        "instagram_cooldown": _cooldown_payload(),
+    }
