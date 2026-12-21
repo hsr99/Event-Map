@@ -25,3 +25,27 @@ services:
         sync: false
       - key: REPORT_IP_SALT
         generateValue: true
+      - key: GITHUB_DISPATCH_TOKEN # fine-grained PAT with Actions:write on this repo (for website 'Scrape now')
+        sync: false
+      - key: GITHUB_REPO # e.g. hsr99/Event-Map
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: SCRAPER_CONTACT # email shown in the scraper User-Agent
+        sync: false
+      - key: SITE_URL
+        value: https://chennai-events-map.vercel.app
+      - key: GITHUB_DISPATCH_TOKEN # fine-grained GitHub token (Actions: write on this repo) for website Scrape now
+        sync: false
+      - key: GITHUB_REPO # e.g. hsr99/Event-Map
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: SCRAPER_CONTACT # email for polite bot User-Agent
+        sync: false
+      - key: SITE_URL
+        value: https://chennai-events-map.vercel.app

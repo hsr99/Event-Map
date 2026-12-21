@@ -1,0 +1,14 @@
+[Unit]
+Description=Gathr local Instagram scrape helper
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/soy/jarvis
+ExecStart=%h/.miniconda3/envs/jarvis/bin/python tools/instagram_agent.py
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target

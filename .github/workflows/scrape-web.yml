@@ -1,0 +1,51 @@
+name: Scrape websites
+
+on:
+  schedule:
+    # Runs every 6 hours (at :15 past 00, 06, 12, 18 UTC)
+    - cron: "15 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Optional queued scrape_runs ID triggered from /admin"
+        required: false
+        type: string
+
+concurrency:
+  group: scrape-web
+  cancel-in-progress: false
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt
+
+      - name: Run website scraper
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SCRAPER_CONTACT: ${{ secrets.SCRAPER_CONTACT }}
+          SITE_URL: https://chennai-events-map.vercel.app
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          if [ -n "$RUN_ID" ]; then
+            python tools/scrape_web.py --run-id "$RUN_ID"
+          else
+            python tools/scrape_web.py
+          fi
