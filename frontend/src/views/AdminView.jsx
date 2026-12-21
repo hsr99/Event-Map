@@ -5,15 +5,19 @@ import {
   CheckCircle2,
   Copy,
   ChevronDown,
+  Eye,
   EyeOff,
   ExternalLink,
   Loader2,
   Lock,
+  LogOut,
   MapPin,
   RefreshCw,
   Trash2,
 } from 'lucide-react';
 import ChennaiMap from '../components/ChennaiMap';
+import SourcesPanel from './admin/SourcesPanel';
+import RunsPanel from './admin/RunsPanel';
 import { adminRequest } from '../lib/api';
 import { formatDate, formatTime } from '../lib/format';
 
@@ -31,7 +35,10 @@ const TABS = [
   { id: 'review', label: 'To review' },
   { id: 'published', label: 'Live' },
   { id: 'hidden', label: 'Hidden' },
+  { id: 'sources', label: 'Sources' },
+  { id: 'runs', label: 'Runs' },
 ];
+const EVENT_TABS = new Set(['review', 'published', 'hidden']);
 
 const FIELD_LABELS = {
   title: 'title',
@@ -45,6 +52,45 @@ const FIELD_LABELS = {
 
 const STATUS_NAMES = { published: 'Live', review: 'In review', hidden: 'Hidden', expired: 'Expired' };
 
+const IST_OFFSET_MS = 330 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// Classify an event's schedule in Chennai time: 'live' | 'upcoming' | 'ended' | 'undated'
+const eventTiming = (event, now = Date.now()) => {
+  if (!event?.date) return 'undated';
+  const start = new Date(event.date).getTime();
+  if (Number.isNaN(start)) return 'undated';
+  if (start > now) return 'upcoming';
+  const explicitEnd = event.end_date ? new Date(event.end_date).getTime() : Number.NaN;
+  const end = Number.isNaN(explicitEnd)
+    ? Math.floor((start + IST_OFFSET_MS) / DAY_MS) * DAY_MS + DAY_MS - IST_OFFSET_MS
+    : explicitEnd;
+  return now <= end ? 'live' : 'ended';
+};
+
+const TIMING_BADGES = {
+  live: {
+    label: 'Happening now',
+    className: 'border-emerald-600/60 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/60 dark:text-emerald-300',
+    dot: true,
+  },
+  upcoming: {
+    label: 'Upcoming',
+    className: 'border-sky-600/50 text-sky-700 dark:border-sky-400/50 dark:text-sky-300',
+  },
+  ended: {
+    label: 'Ended',
+    className: 'border-line text-muted',
+  },
+};
+
+const TIMING_FILTERS = [
+  { id: 'all', label: 'All' },
+  { id: 'live', label: 'Happening now' },
+  { id: 'upcoming', label: 'Upcoming' },
+  { id: 'ended', label: 'Ended' },
+];
+
 const PRECISION_NOTES = {
   venue: { text: 'Exact venue pin', tone: 'ok' },
   area: { text: 'Pinned to the neighbourhood centre, not the exact venue', tone: 'warn' },
@@ -52,19 +98,23 @@ const PRECISION_NOTES = {
   manual: { text: 'Pin set by hand', tone: 'ok' },
 };
 
+// Session-only storage: automatically logged out as soon as the tab or browser closes.
 const readToken = () => {
   try {
-    return localStorage.getItem(TOKEN_KEY) || '';
+    // Wipe any legacy persistent login from earlier versions.
+    localStorage.removeItem(TOKEN_KEY);
+    return sessionStorage.getItem(TOKEN_KEY) || '';
   } catch {
     return '';
   }
 };
 const saveToken = (token) => {
   try {
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    else localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(TOKEN_KEY);
+    if (token) sessionStorage.setItem(TOKEN_KEY, token);
+    else sessionStorage.removeItem(TOKEN_KEY);
   } catch {
-    /* storage unavailable: stays signed in for this tab only */
+    /* storage unavailable: stays signed in in memory only */
   }
 };
 
@@ -143,6 +193,7 @@ const labelClass = 'mb-1 block text-[11px] uppercase tracking-widest text-muted'
 // --------------------------------------------------------------------------
 function PasswordGate({ onUnlock, initialError }) {
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState(initialError || '');
   const [checking, setChecking] = useState(false);
 
@@ -171,15 +222,25 @@ function PasswordGate({ onUnlock, initialError }) {
       <label htmlFor="admin-password" className={`${labelClass} mt-8`}>
         Password
       </label>
-      <input
-        id="admin-password"
-        type="password"
-        autoComplete="current-password"
-        autoFocus
-        value={password}
-        onChange={(e) => setPassword(e.target.value)}
-        className={inputClass}
-      />
+      <div className="relative">
+        <input
+          id="admin-password"
+          type={showPassword ? 'text' : 'password'}
+          autoComplete="current-password"
+          autoFocus
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          className={`${inputClass} pr-10`}
+        />
+        <button
+          type="button"
+          onClick={() => setShowPassword((v) => !v)}
+          aria-label={showPassword ? 'Hide password' : 'Show password'}
+          className="cursor-pointer absolute right-0 top-1/2 -translate-y-1/2 p-1.5 text-muted transition-colors hover:text-ink dark:hover:text-bone"
+        >
+          {showPassword ? <EyeOff className="size-4" strokeWidth={1.5} /> : <Eye className="size-4" strokeWidth={1.5} />}
+        </button>
+      </div>
       {error && (
         <p role="alert" className="mt-4 flex items-start gap-2 text-sm text-rose-700 dark:text-rose-300">
           <AlertCircle className="mt-0.5 size-4 shrink-0" />
@@ -225,6 +286,8 @@ function EventEditor({ event, token, theme, open, onToggle, onChanged, onRemoved
   const precision = PRECISION_NOTES[event.location_precision];
   const hasPin = typeof event.lat === 'number' && typeof event.lng === 'number';
   const duplicates = event.duplicates || [];
+  const timing = eventTiming(event);
+  const timingBadge = TIMING_BADGES[timing];
 
   const run = async (label, fn) => {
     setBusy(label);
@@ -264,7 +327,7 @@ function EventEditor({ event, token, theme, open, onToggle, onChanged, onRemoved
   const mapEvent = useMemo(() => (hasPin ? [{ ...event, isFree: Boolean(event.is_free) }] : []), [event, hasPin]);
 
   return (
-    <li className="border border-line">
+    <li className={`border border-line transition-opacity ${timing === 'ended' && !open ? 'opacity-65 hover:opacity-100' : ''}`}>
       {/* Summary row */}
       <button
         type="button"
@@ -284,6 +347,12 @@ function EventEditor({ event, token, theme, open, onToggle, onChanged, onRemoved
             {(event.venue || '').split(',')[0] || 'No venue'}
           </p>
           <div className="mt-2 flex flex-wrap gap-1.5 text-[10px] uppercase tracking-wider">
+            {timingBadge && (
+              <span className={`inline-flex items-center gap-1.5 border px-1.5 py-0.5 ${timingBadge.className}`}>
+                {timingBadge.dot && <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse" />}
+                {timingBadge.label}
+              </span>
+            )}
             {missing.length > 0 ? (
               <span className="border border-amber-600/50 px-1.5 py-0.5 text-amber-700 dark:text-amber-400">
                 Needs {missing.join(', ')}
@@ -585,6 +654,8 @@ export default function AdminView({ theme }) {
   const [error, setError] = useState('');
   const [openId, setOpenId] = useState(null);
   const [notice, setNotice] = useState('');
+  const [timingFilter, setTimingFilter] = useState('all');
+  const [endedOpen, setEndedOpen] = useState(false);
 
   // Keep the review desk out of search engines.
   useEffect(() => {
@@ -607,7 +678,7 @@ export default function AdminView({ theme }) {
   }, []);
 
   useEffect(() => {
-    if (!token) return undefined;
+    if (!token || !EVENT_TABS.has(tab)) return undefined;
     let cancelled = false;
     adminRequest(token, `/api/admin/events?status=${tab}`)
       .then((list) => {
@@ -629,15 +700,21 @@ export default function AdminView({ theme }) {
   }, [token, tab, reloadKey, lock]);
 
   const reload = () => {
-    setLoading(true);
+    if (EVENT_TABS.has(tab)) setLoading(true);
     setReloadKey((k) => k + 1);
   };
 
   const switchTab = (id) => {
     if (id === tab) return;
-    setEvents([]);
-    setLoading(true);
+    if (EVENT_TABS.has(id)) {
+      setEvents([]);
+      setLoading(true);
+    } else {
+      setLoading(false);
+    }
     setOpenId(null);
+    setTimingFilter('all');
+    setEndedOpen(false);
     setTab(id);
   };
 
@@ -677,6 +754,30 @@ export default function AdminView({ theme }) {
     return () => clearTimeout(t);
   }, [notice]);
 
+  const timingCounts = useMemo(() => {
+    const counts = { all: events.length, live: 0, upcoming: 0, ended: 0 };
+    for (const ev of events) {
+      const t = eventTiming(ev);
+      if (t in counts) counts[t] += 1;
+    }
+    return counts;
+  }, [events]);
+
+  const { activeEvents, endedEvents } = useMemo(() => {
+    const active = [];
+    const ended = [];
+    for (const ev of events) {
+      if (eventTiming(ev) === 'ended') ended.push(ev);
+      else active.push(ev);
+    }
+    return { activeEvents: active, endedEvents: ended };
+  }, [events]);
+
+  const filteredEvents = useMemo(() => {
+    if (timingFilter === 'all') return events;
+    return events.filter((ev) => eventTiming(ev) === timingFilter);
+  }, [events, timingFilter]);
+
   if (!token) {
     return (
       <div className="px-6 pb-24">
@@ -710,12 +811,12 @@ export default function AdminView({ theme }) {
               onClick={() => lock('')}
               className="flex cursor-pointer items-center gap-2 border border-line px-3 py-2 text-sm transition-colors hover:border-ink/40 dark:hover:border-bone/40"
             >
-              <Lock className="size-4" /> Lock
+              <LogOut className="size-4" /> Log out
             </button>
           </div>
         </div>
 
-        <div role="tablist" className="mt-8 flex gap-6 border-b border-line">
+        <div role="tablist" className="mt-8 flex flex-wrap gap-6 border-b border-line">
           {TABS.map((t) => (
             <button
               key={t.id}
@@ -730,7 +831,9 @@ export default function AdminView({ theme }) {
               }`}
             >
               {t.label}
-              {tab === t.id && !loading && <span className="ml-2 text-muted">{events.length}</span>}
+              {tab === t.id && EVENT_TABS.has(t.id) && !loading && (
+                <span className="ml-2 text-muted">{events.length}</span>
+              )}
             </button>
           ))}
         </div>
@@ -739,37 +842,140 @@ export default function AdminView({ theme }) {
           {notice}
         </div>
 
-        {error && (
-          <p role="alert" className="mb-4 flex items-start gap-2 border border-rose-500/40 bg-rose-500/5 p-3 text-sm text-rose-700 dark:text-rose-300">
-            <AlertCircle className="mt-0.5 size-4 shrink-0" />
-            <span>{error}</span>
-          </p>
-        )}
-
-        {loading && events.length === 0 ? (
-          <p className="flex items-center gap-2 py-12 text-muted">
-            <Loader2 className="size-4 animate-spin" /> Loading…
-          </p>
-        ) : events.length === 0 && !error ? (
-          <p className="py-12 text-center italic text-muted">
-            {tab === 'review' ? 'Nothing waiting for review. All caught up.' : 'Nothing here.'}
-          </p>
+        {tab === 'sources' ? (
+          <SourcesPanel
+            token={token}
+            reloadKey={reloadKey}
+            onNotice={setNotice}
+            onAuthError={() => lock('That password no longer works. Sign in again.')}
+            onJumpToRuns={() => switchTab('runs')}
+          />
+        ) : tab === 'runs' ? (
+          <RunsPanel
+            token={token}
+            reloadKey={reloadKey}
+            onAuthError={() => lock('That password no longer works. Sign in again.')}
+          />
         ) : (
-          <ul className="space-y-3">
-            {events.map((ev) => (
-              <EventEditor
-                key={ev.id}
-                event={ev}
-                token={token}
-                theme={theme}
-                open={openId === ev.id}
-                onToggle={() => setOpenId((id) => (id === ev.id ? null : ev.id))}
-                onChanged={handleChanged}
-                onRemoved={handleRemoved}
-                onAuthError={() => lock('That password no longer works. Sign in again.')}
-              />
-            ))}
-          </ul>
+          <>
+            {error && (
+              <p role="alert" className="mb-4 flex items-start gap-2 border border-rose-500/40 bg-rose-500/5 p-3 text-sm text-rose-700 dark:text-rose-300">
+                <AlertCircle className="mt-0.5 size-4 shrink-0" />
+                <span>{error}</span>
+              </p>
+            )}
+
+            {loading && events.length === 0 ? (
+              <p className="flex items-center gap-2 py-12 text-muted">
+                <Loader2 className="size-4 animate-spin" /> Loading…
+              </p>
+            ) : events.length === 0 && !error ? (
+              <p className="py-12 text-center italic text-muted">
+                {tab === 'review' ? 'Nothing waiting for review. All caught up.' : 'Nothing here.'}
+              </p>
+            ) : (
+              <>
+                <div className="mb-4 flex flex-wrap items-center gap-2 text-xs">
+                  {TIMING_FILTERS.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setTimingFilter(f.id)}
+                      className={`cursor-pointer border px-3 py-1.5 uppercase tracking-wider transition-colors ${
+                        timingFilter === f.id
+                          ? 'border-ink bg-ink text-ivory dark:border-bone dark:bg-bone dark:text-ink'
+                          : 'border-line text-muted hover:border-ink/40 dark:hover:border-bone/40'
+                      }`}
+                    >
+                      {f.label}
+                      <span className="ml-1.5 tabular-nums opacity-75">{timingCounts[f.id]}</span>
+                    </button>
+                  ))}
+                </div>
+
+                {timingFilter === 'all' ? (
+                  <div className="space-y-6">
+                    {activeEvents.length > 0 ? (
+                      <ul className="space-y-3">
+                        {activeEvents.map((ev) => (
+                          <EventEditor
+                            key={ev.id}
+                            event={ev}
+                            token={token}
+                            theme={theme}
+                            open={openId === ev.id}
+                            onToggle={() => setOpenId((id) => (id === ev.id ? null : ev.id))}
+                            onChanged={handleChanged}
+                            onRemoved={handleRemoved}
+                            onAuthError={() => lock('That password no longer works. Sign in again.')}
+                          />
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="py-8 text-center italic text-muted">No upcoming or ongoing events in this tab.</p>
+                    )}
+
+                    {endedEvents.length > 0 && (
+                      <div className="border border-line">
+                        <button
+                          type="button"
+                          onClick={() => setEndedOpen((v) => !v)}
+                          aria-expanded={endedOpen}
+                          className="flex w-full cursor-pointer items-center justify-between gap-4 px-4 py-3 text-left text-xs uppercase tracking-[0.2em] text-muted transition-colors hover:bg-ink/[0.03] hover:text-ink dark:hover:bg-bone/[0.03] dark:hover:text-bone"
+                        >
+                          <span>
+                            Ended events
+                            <span className="ml-2 tabular-nums">({endedEvents.length})</span>
+                          </span>
+                          <ChevronDown
+                            className={`size-4 transition-transform duration-200 ${endedOpen ? 'rotate-180' : ''}`}
+                          />
+                        </button>
+
+                        {endedOpen && (
+                          <ul className="space-y-3 border-t border-line p-3 sm:p-4">
+                            {endedEvents.map((ev) => (
+                              <EventEditor
+                                key={ev.id}
+                                event={ev}
+                                token={token}
+                                theme={theme}
+                                open={openId === ev.id}
+                                onToggle={() => setOpenId((id) => (id === ev.id ? null : ev.id))}
+                                onChanged={handleChanged}
+                                onRemoved={handleRemoved}
+                                onAuthError={() => lock('That password no longer works. Sign in again.')}
+                              />
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : filteredEvents.length === 0 ? (
+                  <p className="py-12 text-center italic text-muted">
+                    No {timingFilter === 'live' ? 'happening now' : timingFilter} events in this tab.
+                  </p>
+                ) : (
+                  <ul className="space-y-3">
+                    {filteredEvents.map((ev) => (
+                      <EventEditor
+                        key={ev.id}
+                        event={ev}
+                        token={token}
+                        theme={theme}
+                        open={openId === ev.id}
+                        onToggle={() => setOpenId((id) => (id === ev.id ? null : ev.id))}
+                        onChanged={handleChanged}
+                        onRemoved={handleRemoved}
+                        onAuthError={() => lock('That password no longer works. Sign in again.')}
+                      />
+                    ))}
+                  </ul>
+                )}
+              </>
+            )}
+          </>
         )}
       </div>
     </motion.div>
