@@ -37,4 +37,8 @@ export const formatTimeRange = (start, end) => {
   const endDay = formatDate(end);
   return endDay && endDay !== formatDate(start) ? `${from} - ${endDay}, ${to}` : `${from} - ${to}`;
 };
-export const formatPrice = (event) => (event.isFree ? 'Free' : `₹${event.price.toLocaleString('en-IN')}`);
+export const formatPrice = (event) => {
+  if (event.isFree) return 'Free';
+  const amount = Number(event.price || 0);
+  return amount > 0 ? `₹${amount.toLocaleString('en-IN')}` : 'Paid';
+};

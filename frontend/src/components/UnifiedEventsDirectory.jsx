@@ -13,9 +13,7 @@ import {
   ChevronRight,
   ChevronLeft,
   ArrowUpRight,
-  Calendar,
   MapPin,
-  Ticket,
 } from 'lucide-react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import EventCard from './EventCard';
@@ -31,8 +29,9 @@ import { LANDINGS, landingPath } from '../lib/landings';
 const BUDGETS = ['All', 'Free', 'Ticketed'];
 const TIME_FILTERS = [
   { id: 'all', label: 'All Dates' },
-  { id: 'weekend', label: 'This Weekend' },
-  { id: 'tonight', label: 'Tonight / Evening' },
+  { id: 'today', label: 'Today' },
+  { id: 'tomorrow', label: 'Tomorrow' },
+  { id: 'week', label: 'This Week' },
 ];
 
 const matchesQuery = (event, q) =>
@@ -58,15 +57,23 @@ const chennaiDay = (ms) => {
 // [start, end) in epoch ms for a time filter, relative to now.
 const timeWindow = (timeFilter, now = Date.now()) => {
   const { midnight, weekday } = chennaiDay(now);
+  if (timeFilter === 'today') {
+    return [midnight, midnight + DAY_MS];
+  }
+  if (timeFilter === 'tomorrow') {
+    return [midnight + DAY_MS, midnight + 2 * DAY_MS];
+  }
+  if (timeFilter === 'week') {
+    return [midnight, midnight + 7 * DAY_MS];
+  }
   if (timeFilter === 'tonight') {
-    // Today from 5 pm until 4 am tomorrow.
+    // Today from 5 pm until 4 am tomorrow (kept for /events/tonight direct links).
     return [midnight + 17 * 60 * 60 * 1000, midnight + DAY_MS + 4 * 60 * 60 * 1000];
   }
   if (timeFilter === 'weekend') {
-    // Friday 6 pm to Monday midnight: this one if we're in it, otherwise the next.
+    // Kept for /events/this-weekend direct links.
     const daysToFriday = weekday === 0 ? -2 : weekday === 6 ? -1 : 5 - weekday;
     const friday = midnight + daysToFriday * DAY_MS;
-    // Mid-weekend, earlier days are over: start from today.
     return [Math.max(friday + 18 * 60 * 60 * 1000, midnight), friday + 3 * DAY_MS];
   }
   return null;
@@ -90,7 +97,7 @@ const CATEGORY_TITLES = {
   'social-gatherings': 'Social Gatherings',
 };
 
-export default function UnifiedEventsDirectory({ theme, onToggleTheme }) {
+export default function UnifiedEventsDirectory({ theme }) {
   const navigate = useNavigate();
   const { events: eventsByDate } = useEvents();
 
@@ -307,11 +314,13 @@ export default function UnifiedEventsDirectory({ theme, onToggleTheme }) {
     carouselRef.current.scrollBy({ left: offset, behavior: 'smooth' });
   };
 
-  // The active focused event object
-  const focusedEvent = useMemo(() => {
-    if (!focusedEventId) return visibleEvents[0] || null;
-    return visibleEvents.find((e) => e.id === focusedEventId) || visibleEvents[0] || null;
-  }, [focusedEventId, visibleEvents]);
+  // Float featured events gently to the front while preserving chronological order within each group.
+  const orderedEvents = useMemo(() => {
+    const featured = visibleEvents.filter((ev) => ev.is_featured);
+    if (featured.length === 0) return visibleEvents;
+    const rest = visibleEvents.filter((ev) => !ev.is_featured);
+    return [...featured, ...rest];
+  }, [visibleEvents]);
 
   if (slug && !landing) return <Navigate to="/events" replace />;
 
@@ -530,7 +539,7 @@ export default function UnifiedEventsDirectory({ theme, onToggleTheme }) {
             className="relative grid grid-cols-3 gap-x-2.5 gap-y-4 sm:grid-cols-2 sm:gap-x-8 sm:gap-y-10 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5"
           >
             <AnimatePresence mode="popLayout">
-              {visibleEvents.map((event) => (
+              {orderedEvents.map((event) => (
                 <EventCard key={event.id} event={event} onSelect={setSelectedEvent} />
               ))}
             </AnimatePresence>

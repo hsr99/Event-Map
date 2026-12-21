@@ -3,7 +3,7 @@ import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import { LocateFixed } from 'lucide-react';
-import { formatPrice, formatDate, formatTime } from '../lib/format';
+import { formatDate, formatTime } from '../lib/format';
 
 // Esri's Canvas tiles have real data up to zoom 16 around Chennai; beyond that the
 // server returns a "Map data not yet available" placeholder. Stop requesting tiles
