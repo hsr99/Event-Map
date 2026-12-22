@@ -31,6 +31,17 @@ class RateLimiter:
                     del self._hits[k]
             return True
 
+    def peek_allowed(self, key: str, limit: int, window_seconds: float) -> bool:
+        """Check whether `key` is still under `limit` without recording a new hit."""
+        now = time.monotonic()
+        with self._lock:
+            hits = self._hits.get(key)
+            if not hits:
+                return True
+            while hits and hits[0] <= now - window_seconds:
+                hits.popleft()
+            return len(hits) < limit
+
     def reset(self) -> None:
         with self._lock:
             self._hits.clear()

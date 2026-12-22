@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
 """
-tools/watch_instagram.py - CLI wrapper to check Chennai Instagram accounts for
-new event posters and send them to the review desk (/admin).
-
-Uses enabled Instagram accounts from Supabase `scrape_sources` when available,
-falling back to tools/instagram_accounts.txt if the table is empty or unavailable.
+tools/watch_instagram.py - CLI wrapper to check enabled Instagram accounts from
+Supabase `scrape_sources` for new event posters and send them to /admin.
 
 Usage:
     python tools/watch_instagram.py
     python tools/watch_instagram.py --dry-run
     python tools/watch_instagram.py --auto-publish
-    python tools/watch_instagram.py --local-file   # read tools/instagram_accounts.txt directly
 """
 import argparse
 import sys
@@ -21,23 +17,9 @@ sys.path.insert(0, str(ROOT_DIR))
 
 from backend import store  # noqa: E402
 from backend.scrapers.instagram import (  # noqa: E402
-    ACCOUNTS_FILE,
     MAX_POSTERS_PER_RUN,
-    load_accounts_file,
     run_instagram_sources,
 )
-
-
-def _load_sources(local_only: bool):
-    if not local_only:
-        try:
-            rows = store.list_scrape_sources(kind="instagram", enabled_only=True)
-            if rows:
-                return rows
-        except Exception as exc:
-            print(f"[Instagram] Could not read scrape_sources ({exc}); falling back to {ACCOUNTS_FILE.name}.")
-    handles = load_accounts_file()
-    return [{"id": None, "name": f"@{h}", "target": h, "auto_publish": False} for h in handles]
 
 
 def main() -> int:
@@ -46,13 +28,11 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=MAX_POSTERS_PER_RUN, help="max posts to check this run")
     ap.add_argument("--auto-publish", action="store_true",
                     help="put confident events straight on the map (default: all go to review)")
-    ap.add_argument("--local-file", action="store_true",
-                    help="use tools/instagram_accounts.txt instead of Supabase scrape_sources")
     args = ap.parse_args()
 
-    sources = _load_sources(args.local_file)
+    sources = store.list_scrape_sources(kind="instagram", enabled_only=True)
     if not sources:
-        print(f"[Instagram] No accounts to watch. Add them in /admin (Sources) or {ACCOUNTS_FILE.relative_to(ROOT_DIR)}.")
+        print("[Instagram] No enabled Instagram accounts in Supabase. Add them in /admin -> Sources.")
         return 1
 
     res = run_instagram_sources(

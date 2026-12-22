@@ -418,7 +418,7 @@ export default function SourcesPanel({ token, reloadKey, onNotice, onAuthError, 
                 required
                 value={form.name}
                 onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-                placeholder={form.kind === 'web' ? 'e.g. Luma Chennai' : 'e.g. @thebackyard'}
+                placeholder={form.kind === 'web' ? 'e.g. City Events Site' : 'e.g. @organiser'}
                 className={inputClass}
               />
             </div>
@@ -510,7 +510,7 @@ export default function SourcesPanel({ token, reloadKey, onNotice, onAuthError, 
             </div>
             {websites.length === 0 ? (
               <p className="border border-dashed border-line p-6 text-center text-sm italic text-muted">
-                No websites added yet. Run python tools/seed_sources.py or click Add source.
+                No websites added yet. Click Add source to add one.
               </p>
             ) : (
               <ul className="space-y-2.5">
@@ -540,7 +540,7 @@ export default function SourcesPanel({ token, reloadKey, onNotice, onAuthError, 
             </div>
             {instagrams.length === 0 ? (
               <p className="border border-dashed border-line p-6 text-center text-sm italic text-muted">
-                No Instagram accounts watched yet. Run python tools/seed_sources.py or add one above.
+                No Instagram accounts watched yet. Click Add source to add one.
               </p>
             ) : (
               <ul className="space-y-2.5">

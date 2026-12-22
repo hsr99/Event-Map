@@ -499,17 +499,25 @@ def report_event(request: Request, event_id: int = Form(...), reason: str = Form
 # Admin review desk (Authorization: Bearer <ADMIN_TOKEN>)
 # --------------------------------------------------------------------------- #
 MIN_ADMIN_TOKEN = 16
+ADMIN_FAILS_PER_IP = (5, 15 * 60)  # lock an IP for 15 minutes after 5 wrong passwords
 
 
-def require_admin(authorization: Optional[str] = Header(None)) -> None:
+def require_admin(request: Request, authorization: Optional[str] = Header(None)) -> None:
     expected = os.environ.get("ADMIN_TOKEN", "")
     if len(expected) < MIN_ADMIN_TOKEN:
         raise HTTPException(
             status_code=503,
             detail=f"Admin access isn't set up. Set ADMIN_TOKEN ({MIN_ADMIN_TOKEN}+ characters) on the server.",
         )
+    key = f"admin_fail:{client_ip(request)}"
+    if not limiter.peek_allowed(key, *ADMIN_FAILS_PER_IP):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many wrong admin password attempts. Please wait 15 minutes and try again.",
+        )
     given = (authorization or "").removeprefix("Bearer ").strip()
     if not hmac.compare_digest(given.encode(), expected.encode()):
+        limiter.allow(key, *ADMIN_FAILS_PER_IP)
         raise HTTPException(status_code=401, detail="Wrong admin password.")
 
 

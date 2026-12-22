@@ -31,7 +31,6 @@ from backend.posters import InvalidPoster, inspect_poster
 from backend.scrapers import in_chennai, is_over, is_too_far
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
-ACCOUNTS_FILE = ROOT_DIR / "tools" / "instagram_accounts.txt"
 SEEN_FILE = ROOT_DIR / "data" / "instagram_seen.json"
 COOKIES_FILE = ROOT_DIR / "data" / "instagram_cookies.txt"
 GALLERY_DL = Path(sys.executable).with_name("gallery-dl.exe" if sys.platform == "win32" else "gallery-dl")
@@ -54,17 +53,6 @@ class InstagramPushback(Exception):
 
 def pause(low: float, high: float) -> None:
     time.sleep(random.uniform(low, high))
-
-
-def load_accounts_file() -> List[str]:
-    if not ACCOUNTS_FILE.exists():
-        return []
-    handles: List[str] = []
-    for line in ACCOUNTS_FILE.read_text(encoding="utf-8").splitlines():
-        handle = normalize_instagram(line.split("#", 1)[0])
-        if handle and handle not in handles:
-            handles.append(handle)
-    return handles
 
 
 def load_seen() -> Dict[str, List[str]]:
