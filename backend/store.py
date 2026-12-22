@@ -12,10 +12,11 @@ Configuration (in the repo-root .env):
 import os
 import re
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from dotenv import load_dotenv
 
@@ -32,12 +33,12 @@ STATUSES = ("review", "published", "hidden", "expired")
 # Columns visitors may see. Private intake data lives in `submissions`.
 EVENT_COLUMNS = (
     "id,title,category,area,venue,date,end_date,price,is_free,description,"
-    "image_url,booking_link,contact_phone,instagram,lat,lng,is_featured,status,created_at"
+    "image_url,booking_link,website_url,prize_pool,contact_phone,instagram,lat,lng,is_featured,status,created_at"
 )
 WRITABLE_EVENT_FIELDS = (
     "title", "category", "area", "venue", "date", "end_date", "price", "is_free",
-    "description", "image_url", "booking_link", "contact_phone", "instagram",
-    "lat", "lng", "is_featured", "status",
+    "description", "image_url", "booking_link", "website_url", "prize_pool",
+    "contact_phone", "instagram", "lat", "lng", "is_featured", "status",
 )
 
 # An event can sit in review with any of these blank, but can't be published without them.
@@ -246,16 +247,30 @@ def missing_to_publish(event: Dict[str, Any]) -> List[str]:
     return [f for f in REQUIRED_TO_PUBLISH if event.get(f) in (None, "")]
 
 
-def _admin_row(row: Dict[str, Any], candidates: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _slim_extracted(data: Any) -> Any:
+    """Keep only lightweight metadata needed by /admin (avoid shipping huge JSON-LD/caption blobs)."""
+    if not isinstance(data, dict):
+        return None
+    keep = {k: data[k] for k in ("_backend", "backend", "kind") if data.get(k)}
+    return keep or None
+
+
+def _admin_row(row: Dict[str, Any], candidates: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
     sub = row.pop("submissions", None)
     if isinstance(sub, list):
         sub = sub[0] if sub else None
     sub = dict(sub or {})
     fingerprint = sub.pop("poster_fingerprint", None)
+    if "extracted_data" in sub:
+        sub["extracted_data"] = _slim_extracted(sub.get("extracted_data"))
     row = with_frontend_fields(row)
     row["submission"] = sub or None
     row["missing"] = missing_to_publish(row)
-    row["duplicates"] = find_duplicates(row, fingerprint, exclude_id=row["id"], candidates=candidates)
+    row["duplicates"] = (
+        find_duplicates(row, fingerprint, exclude_id=row["id"], candidates=candidates)
+        if candidates is not None
+        else []
+    )
     return row
 
 
@@ -263,17 +278,30 @@ def list_admin_events(status: str = "review") -> List[Dict[str, Any]]:
     """Events in any status, with private submission details, for the review page."""
     if status not in STATUSES:
         raise ValueError(f"Unknown status: {status!r}")
-    query = client().table("events").select(ADMIN_SELECT).eq("status", status)
-    # Review queue: oldest first. Everything else: by event date.
-    query = query.order("created_at") if status == "review" else query.order("date", desc=True)
-    rows = query.limit(500).execute().data
-    candidates = dedupe_candidates()
+
+    def fetch_rows():
+        query = client().table("events").select(ADMIN_SELECT).eq("status", status)
+        # Review queue: oldest first. Everything else: by event date.
+        query = query.order("created_at") if status == "review" else query.order("date", desc=True)
+        return query.limit(500).execute().data
+
+    if status == "review":
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            rows_fut = pool.submit(fetch_rows)
+            cand_fut = pool.submit(dedupe_candidates)
+            rows, candidates = rows_fut.result(), cand_fut.result()
+    else:
+        rows, candidates = fetch_rows(), None
+
     return [_admin_row(r, candidates) for r in rows]
 
 
 def get_admin_event(event_id: int) -> Optional[Dict[str, Any]]:
     rows = client().table("events").select(ADMIN_SELECT).eq("id", event_id).limit(1).execute().data
-    return _admin_row(rows[0], dedupe_candidates()) if rows else None
+    if not rows:
+        return None
+    candidates = dedupe_candidates() if rows[0].get("status") == "review" else None
+    return _admin_row(rows[0], candidates)
 
 
 def update_event(event_id: int, fields: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -478,7 +506,7 @@ def latest_runs_by_source() -> Dict[int, Dict[str, Any]]:
         .select("id,source_id,status,found,added,published,skipped,queued_at,finished_at,error")
         .not_.is_("source_id", "null")
         .order("queued_at", desc=True)
-        .limit(500)
+        .limit(150)
         .execute()
         .data
     )
@@ -528,17 +556,20 @@ def get_agent(name: str) -> Optional[Dict[str, Any]]:
     return rows[0] if rows else None
 
 
-def suggested_instagram_accounts(limit: int = 15) -> List[Dict[str, Any]]:
+def suggested_instagram_accounts(
+    limit: int = 15,
+    watched_handles: Optional[Iterable[str]] = None,
+) -> List[Dict[str, Any]]:
     """Distinct organiser Instagram handles seen on events that aren't watched yet."""
-    watched = {
-        (s.get("target") or "").lower()
-        for s in list_scrape_sources(kind="instagram")
-    }
+    if watched_handles is None:
+        watched = {(s.get("target") or "").lower() for s in list_scrape_sources(kind="instagram")}
+    else:
+        watched = {h.lower() for h in watched_handles if h}
     rows = (
         client().table("events")
         .select("instagram")
         .not_.is_("instagram", "null")
-        .limit(2000)
+        .limit(1000)
         .execute()
         .data
     )

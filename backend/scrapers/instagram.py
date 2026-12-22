@@ -29,6 +29,7 @@ from backend.extractor import extract_poster_details
 from backend.geocoder import resolve_venue_coordinates
 from backend.posters import InvalidPoster, inspect_poster
 from backend.scrapers import in_chennai, is_over, is_too_far
+from backend.scrapers.jsonld import is_form_url, same_url
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 SEEN_FILE = ROOT_DIR / "data" / "instagram_seen.json"
@@ -157,8 +158,10 @@ def _build_event_from_details(details: Dict[str, Any]) -> Tuple[Dict[str, Any], 
         "end_date": details["end_date"],
         "price": details["price"],
         "is_free": details["isFree"],
+        "prize_pool": (details.get("prize_pool") or "").strip()[:80] or None,
         "description": details["description"],
         "booking_link": normalize_link(details["booking_link"]),
+        "website_url": normalize_link(details.get("website_url")),
         "contact_phone": normalize_phone(details.get("contact_phone")),
         "instagram": normalize_instagram(details.get("instagram")),
         "lat": geo["lat"],
@@ -230,6 +233,14 @@ def handle_post(
 
     event, review = _build_event_from_details(details)
     event["instagram"] = event["instagram"] or handle
+    # If the post has no registration link (e.g. "DM for details") or only a bare form,
+    # point "Know more" directly to the Instagram post itself.
+    if not event.get("website_url") and (
+        not event.get("booking_link") or is_form_url(event.get("booking_link"))
+    ):
+        event["website_url"] = link
+    if same_url(event.get("website_url"), event.get("booking_link")):
+        event["website_url"] = None
     if not in_chennai(event.get("lat"), event.get("lng")):
         reason = f"outside Chennai ({(event['venue'] or event['area'] or '?')[:40]})"
         say(f"skip, {reason}")

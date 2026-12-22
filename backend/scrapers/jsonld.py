@@ -7,7 +7,7 @@ import json
 import re
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
@@ -259,3 +259,164 @@ def jsonld_to_event(node: Dict[str, Any], page_url: str) -> Dict[str, Any]:
         "organizer": _organizer_name(node.get("organizer")),
         "flags": flags,
     }
+
+
+_BOOKING_TEXT = re.compile(
+    r"\b(register|book\s*now|book\s*tickets?|buy\s*tickets?|get\s*tickets?|apply\s*now|rsvp|registration\s*link)\b",
+    re.IGNORECASE,
+)
+_WEBSITE_TEXT = re.compile(
+    r"\b(official\s*website|event\s*website|visit\s*website|college\s*website|website|know\s*more|more\s*info|event\s*page)\b",
+    re.IGNORECASE,
+)
+_FORM_HOST_HINTS = (
+    "forms.gle",
+    "forms.office.com",
+    "typeform.com",
+    "jotform.com",
+    "tally.so",
+    "surveymonkey.com",
+    "fillout.com",
+    "airtable.com",
+)
+_SHARE_HOSTS = (
+    "facebook.com", "fb.com", "twitter.com", "x.com", "linkedin.com",
+    "wa.me", "api.whatsapp.com", "whatsapp.com", "t.me", "telegram.me",
+    "pinterest.com", "reddit.com", "mailto:", "play.google.com", "apps.apple.com",
+)
+
+_PRIZE_AFTER = re.compile(
+    r"(?:total\s+)?(?:cash\s+)?(?:pri[zc]e\s*pool|pri[zc]es?\s*(?:worth|up\s*to|money)?|cash\s*pri[zc]e)"
+    r"[^0-9₹a-zA-Z]{0,16}(?:of\s+|worth\s+|up\s*to\s+)?(?:₹|rs\.?|inr)\s*([1-9][\d,]*(?:\.\d+)?\s*(?:k|l|lakh|lakhs|cr)?)\b",
+    re.IGNORECASE,
+)
+_PRIZE_BEFORE = re.compile(
+    r"(?:₹|rs\.?|inr)\s*([1-9][\d,]*(?:\.\d+)?\s*(?:k|l|lakh|lakhs)?)\s*(?:worth\s+)?(?:cash\s+)?(?:pri[zc]e\s*pool|cash\s*pri[zc]e|in\s+pri[zc]es)",
+    re.IGNORECASE,
+)
+_PRIZE_RUPEE_WORD = re.compile(
+    r"\b([1-9][\d,]{2,6})\s*rupees?\s+(?:total\s+)?(?:cash\s+)?pri[zc]e\s*pool\b",
+    re.IGNORECASE,
+)
+
+
+def same_site(url_a: str, url_b: str) -> bool:
+    ha = urlsplit(url_a).netloc.lower().removeprefix("www.")
+    hb = urlsplit(url_b).netloc.lower().removeprefix("www.")
+    return bool(ha and hb and ha == hb)
+
+
+def same_url(url_a: Optional[str], url_b: Optional[str]) -> bool:
+    if not url_a or not url_b:
+        return False
+    return url_a.strip().rstrip("/").lower() == url_b.strip().rstrip("/").lower()
+
+
+def is_form_url(url: Optional[str]) -> bool:
+    if not url:
+        return False
+    low = url.lower()
+    parts = urlsplit(low)
+    host = parts.netloc.removeprefix("www.")
+    if host == "docs.google.com" and "/forms" in parts.path:
+        return True
+    if host.startswith("forms.zoho."):
+        return True
+    return any(host == h or host.endswith("." + h) for h in _FORM_HOST_HINTS)
+
+
+def _is_share_or_social_junk(url: str) -> bool:
+    low = url.lower()
+    host = urlsplit(low).netloc.removeprefix("www.")
+    if any(host == h or host.endswith("." + h) for h in _SHARE_HOSTS if ":" not in h):
+        return True
+    return any(tok in low for tok in ("/sharer", "/intent/", "share?url=", "whatsapp.com/send"))
+
+
+def find_event_links(
+    soup: Optional[BeautifulSoup],
+    page_url: str,
+    node: Dict[str, Any],
+) -> Tuple[Optional[str], Optional[str]]:
+    """Return (booking_link, website_url) preferring direct organiser links over an aggregator URL.
+
+    When booking_link points to a bare registration form (e.g. forms.gle) and no separate
+    official website is linked on the page, website_url falls back to page_url so visitors
+    still have a 'Know more' destination with full event details.
+    """
+    booking_link: Optional[str] = None
+    website_url: Optional[str] = None
+
+    # 1. Check JSON-LD offers.url if it points off-site
+    offers = node.get("offers")
+    offer_list = offers if isinstance(offers, list) else ([offers] if isinstance(offers, dict) else [])
+    for offer in offer_list:
+        if not isinstance(offer, dict):
+            continue
+        candidate = normalize_link(offer.get("url"))
+        if candidate and not same_site(candidate, page_url) and not _is_share_or_social_junk(candidate):
+            booking_link = candidate
+            break
+
+    # 2. Scan page anchors for registration vs official website links
+    if soup is not None:
+        for a in soup.find_all("a", href=True):
+            href = a["href"].strip()
+            if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+                continue
+            label = " ".join(
+                filter(None, [a.get_text(" ", strip=True), a.get("aria-label") or "", a.get("title") or ""])
+            )
+            if not label:
+                continue
+            is_booking = bool(_BOOKING_TEXT.search(label))
+            is_website = bool(_WEBSITE_TEXT.search(label))
+            if not is_booking and not is_website:
+                continue
+            candidate = normalize_link(urljoin(page_url, href))
+            if not candidate or same_site(candidate, page_url) or _is_share_or_social_junk(candidate):
+                continue
+            if is_booking and not booking_link:
+                booking_link = candidate
+            if is_website and not website_url and not is_form_url(candidate):
+                website_url = candidate
+            if booking_link and website_url:
+                break
+
+    # If the page only exposed an official website link, use it as the primary booking link.
+    if not booking_link and website_url:
+        booking_link, website_url = website_url, None
+
+    # If booking goes straight to a bare form and we didn't find a standalone official site,
+    # keep the event's source page as 'Know more'.
+    if booking_link and is_form_url(booking_link) and not website_url:
+        fallback = normalize_link(page_url)
+        if fallback and not is_form_url(fallback):
+            website_url = fallback
+
+    if same_url(website_url, booking_link):
+        website_url = None
+
+    return booking_link, website_url
+
+
+def _format_rupee_token(raw: str) -> str:
+    tok = re.sub(r"\s+", "", raw.strip())
+    low = tok.lower()
+    if low.endswith(("k", "l", "lakh", "lakhs", "cr")):
+        return f"₹{tok}"
+    digits = tok.replace(",", "")
+    if digits.isdigit():
+        return f"₹{int(digits):,}"
+    return f"₹{tok}"
+
+
+def infer_prize_pool(text: str) -> Optional[str]:
+    """Best-effort prize pool extraction from page text (zero AI cost)."""
+    if not text:
+        return None
+    for rx in (_PRIZE_AFTER, _PRIZE_BEFORE, _PRIZE_RUPEE_WORD):
+        m = rx.search(text)
+        if m:
+            return _format_rupee_token(m.group(1))[:80]
+    return None

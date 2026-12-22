@@ -1,8 +1,17 @@
-"""Unit tests for backend/scrapers/jsonld.py (offline, no network or DB)."""
+"""Unit tests for backend/scrapers/jsonld.py and web extraction helpers (offline, no network or DB)."""
 import unittest
 
+from bs4 import BeautifulSoup
+
 from backend.scrapers import in_chennai
-from backend.scrapers.jsonld import extract_jsonld_events, extract_jsonld_links, jsonld_to_event
+from backend.scrapers.jsonld import (
+    extract_jsonld_events,
+    extract_jsonld_links,
+    find_event_links as _find_event_links,
+    infer_prize_pool as _infer_prize_pool,
+    is_form_url as _is_form_url,
+    jsonld_to_event,
+)
 
 LUMA_HTML = """<!doctype html>
 <html><head>
@@ -104,6 +113,42 @@ class TestJsonLd(unittest.TestCase):
         self.assertIn("cancelled", ev["flags"])
         self.assertIn("online_only", ev["flags"])
         self.assertEqual(ev["date"], "2026-12-25T18:00:00+05:30")
+
+
+class TestWebHelpers(unittest.TestCase):
+    def test_prize_pool_inference(self):
+        self.assertEqual(_infer_prize_pool("Total prize pool ₹15000 for winners"), "₹15,000")
+        self.assertEqual(_infer_prize_pool("Total Price Pool Rs. 25,000"), "₹25,000")
+        self.assertEqual(_infer_prize_pool("Win cash prize of INR 5000 + certificates"), "₹5,000")
+        self.assertEqual(_infer_prize_pool("Prizes worth ₹50k"), "₹50k")
+        self.assertEqual(_infer_prize_pool("a sprintathon with a 15000 rupee prize pool."), "₹15,000")
+        self.assertIsNone(_infer_prize_pool("Registration fee ₹250 per participant"))
+
+    def test_find_event_links_separates_form_and_official_site(self):
+        html = """
+        <a href="https://forms.gle/abc123">Register Now</a>
+        <a href="https://monolith.sbctems.tech/">Official Website</a>
+        """
+        soup = BeautifulSoup(html, "html.parser")
+        booking, website = _find_event_links(soup, "https://www.knowafest.com/event/monolith", {})
+        self.assertEqual(booking, "https://forms.gle/abc123")
+        self.assertEqual(website, "https://monolith.sbctems.tech/")
+        self.assertTrue(_is_form_url(booking))
+        self.assertFalse(_is_form_url(website))
+
+    def test_find_event_links_falls_back_to_page_url_when_form_only(self):
+        html = '<a href="https://docs.google.com/forms/d/e/1FAIpQL/viewform">Register</a>'
+        soup = BeautifulSoup(html, "html.parser")
+        booking, website = _find_event_links(soup, "https://www.knowafest.com/event/red-zone-ctf-2026", {})
+        self.assertEqual(booking, "https://docs.google.com/forms/d/e/1FAIpQL/viewform")
+        self.assertEqual(website, "https://www.knowafest.com/event/red-zone-ctf-2026")
+
+    def test_find_event_links_deduplicates_when_only_website_present(self):
+        html = '<a href="https://monolith.sbctems.tech/">Official Website</a>'
+        soup = BeautifulSoup(html, "html.parser")
+        booking, website = _find_event_links(soup, "https://www.knowafest.com/event/monolith", {})
+        self.assertEqual(booking, "https://monolith.sbctems.tech/")
+        self.assertIsNone(website)
 
 
 if __name__ == "__main__":

@@ -29,7 +29,16 @@ from backend.geocoder import resolve_venue_coordinates
 from backend.posters import InvalidPoster, PosterInfo, inspect_poster
 from backend.scrapers import in_chennai, is_over, is_too_far
 from backend.scrapers.http import PoliteClient, RobotsDisallowed, SourceBlocked
-from backend.scrapers.jsonld import extract_jsonld_events, extract_jsonld_links, jsonld_to_event
+from backend.scrapers.jsonld import (
+    extract_jsonld_events,
+    extract_jsonld_links,
+    find_event_links as _find_event_links,
+    infer_prize_pool as _infer_prize_pool,
+    is_form_url as _is_form_url,
+    jsonld_to_event,
+    same_site as _same_site,
+    same_url as _same_url,
+)
 
 MAX_LINKS_PER_SOURCE = 40
 DEFAULT_AI_BUDGET = 30
@@ -114,63 +123,6 @@ def _locate_event(
     return resolved_venue, resolved_area, geo["lat"], geo["lng"], geo["precision"]
 
 
-_REGISTER_TEXT = re.compile(
-    r"\b(register|book\s*now|book\s*tickets?|buy\s*tickets?|get\s*tickets?|apply\s*now|rsvp|official\s*website|event\s*website)\b",
-    re.IGNORECASE,
-)
-_SHARE_HOSTS = (
-    "facebook.com", "fb.com", "twitter.com", "x.com", "linkedin.com",
-    "wa.me", "api.whatsapp.com", "whatsapp.com", "t.me", "telegram.me",
-    "pinterest.com", "reddit.com", "mailto:", "play.google.com", "apps.apple.com",
-)
-
-
-def _same_site(url_a: str, url_b: str) -> bool:
-    ha = urlsplit(url_a).netloc.lower().removeprefix("www.")
-    hb = urlsplit(url_b).netloc.lower().removeprefix("www.")
-    return bool(ha and hb and ha == hb)
-
-
-def _is_share_or_social_junk(url: str) -> bool:
-    low = url.lower()
-    host = urlsplit(low).netloc.removeprefix("www.")
-    if any(host == h or host.endswith("." + h) for h in _SHARE_HOSTS if ":" not in h):
-        return True
-    return any(tok in low for tok in ("/sharer", "/intent/", "share?url=", "whatsapp.com/send"))
-
-
-def _find_external_booking_link(soup: Optional[BeautifulSoup], page_url: str, node: Dict[str, Any]) -> Optional[str]:
-    """Prefer the organiser's direct registration/website link over an aggregator page URL."""
-    # 1. Check JSON-LD offers.url if it points off-site
-    offers = node.get("offers")
-    offer_list = offers if isinstance(offers, list) else ([offers] if isinstance(offers, dict) else [])
-    for offer in offer_list:
-        if not isinstance(offer, dict):
-            continue
-        candidate = normalize_link(offer.get("url"))
-        if candidate and not _same_site(candidate, page_url) and not _is_share_or_social_junk(candidate):
-            return candidate
-
-    if soup is None:
-        return None
-
-    # 2. Scan page anchors whose text/aria-label says Register / Book / Official Website
-    for a in soup.find_all("a", href=True):
-        href = a["href"].strip()
-        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
-            continue
-        label = " ".join(
-            filter(None, [a.get_text(" ", strip=True), a.get("aria-label") or "", a.get("title") or ""])
-        )
-        if not _REGISTER_TEXT.search(label):
-            continue
-        candidate = normalize_link(urljoin(page_url, href))
-        if candidate and not _same_site(candidate, page_url) and not _is_share_or_social_junk(candidate):
-            return candidate
-
-    return None
-
-
 _FREE_TEXT = re.compile(r"\b(free\s+entry|free\s+event|free\s+registration|entry\s*:\s*free)\b", re.IGNORECASE)
 _PAID_TEXT = re.compile(r"\b(registration\s+fee|ticket\s+price|paid\s+event|₹\s*paid)\b", re.IGNORECASE)
 _FEE_AMOUNT = re.compile(r"(?:registration\s+fee|entry\s+fee|ticket\s+price|fee)\D{0,20}(?:₹|rs\.?|inr)\s*([1-9]\d{1,5})", re.IGNORECASE)
@@ -232,7 +184,10 @@ def _process_structured(
 
     category = classify_event(mapped["title"], mapped["description"])
     description = summarize_description(mapped["title"], mapped["description"])
-    booking_link = _find_external_booking_link(soup, page_url, node) or mapped["booking_link"]
+    ext_booking, website_url = _find_event_links(soup, page_url, node)
+    booking_link = ext_booking or mapped["booking_link"]
+    if _same_url(website_url, booking_link):
+        website_url = None
     data, poster_info, img_err = _download_poster(client, mapped.get("image") or og_image)
     if poster_info and store.find_submission_by_hash(poster_info.sha256):
         return "skipped", "exact poster already on record"
@@ -244,8 +199,9 @@ def _process_structured(
     instagram = None
     vlm_raw = None
 
-    # Fill missing price from page text first (zero AI cost).
+    # Fill missing price and prize pool from page text first (zero AI cost).
     visible = _visible_text(page_html, limit=3000) if page_html else ""
+    prize_pool = _infer_prize_pool(visible) or _infer_prize_pool(mapped.get("description") or "")
     if not price_known and visible:
         inferred_price, inferred_free = _infer_price_from_text(visible)
         if inferred_free is not None:
@@ -275,6 +231,12 @@ def _process_structured(
                 )
                 if prec2 != "city" and in_chennai(lat2, lng2):
                     venue, area, lat, lng, precision = v2, a2, lat2, lng2, prec2
+            if not prize_pool and details.get("prize_pool"):
+                prize_pool = details["prize_pool"]
+            vlm_site = normalize_link(details.get("website_url"))
+            if vlm_site and not _is_form_url(vlm_site) and not _same_url(vlm_site, booking_link):
+                if not website_url or _same_site(website_url, page_url):
+                    website_url = vlm_site
             contact_phone = normalize_phone(details.get("contact_phone"))
             instagram = normalize_instagram(details.get("instagram"))
 
@@ -287,8 +249,10 @@ def _process_structured(
         "end_date": mapped["end_date"],
         "price": price,
         "is_free": is_free,
+        "prize_pool": prize_pool,
         "description": description,
         "booking_link": booking_link,
+        "website_url": website_url,
         "contact_phone": contact_phone,
         "instagram": instagram,
         "lat": lat,
@@ -388,6 +352,18 @@ def _process_unstructured(
     if not in_chennai(lat, lng):
         return "skipped", "outside Chennai", True
 
+    ext_booking, ext_website = _find_event_links(soup, page_url, {})
+    booking_link = normalize_link(details.get("booking_link")) or ext_booking or page_url
+    website_url = normalize_link(details.get("website_url")) or ext_website
+    if booking_link and _is_form_url(booking_link) and not website_url:
+        fallback = normalize_link(page_url)
+        if fallback and not _is_form_url(fallback):
+            website_url = fallback
+    if _same_url(website_url, booking_link):
+        website_url = None
+
+    prize_pool = (details.get("prize_pool") or "").strip()[:80] or _infer_prize_pool(context_text)
+
     event: Dict[str, Any] = {
         "title": details["title"][:200],
         "category": details["category"],
@@ -397,12 +373,10 @@ def _process_unstructured(
         "end_date": details.get("end_date"),
         "price": details["price"],
         "is_free": details["isFree"],
+        "prize_pool": prize_pool,
         "description": details["description"],
-        "booking_link": (
-            normalize_link(details.get("booking_link"))
-            or _find_external_booking_link(soup, page_url, {})
-            or page_url
-        ),
+        "booking_link": booking_link,
+        "website_url": website_url,
         "contact_phone": normalize_phone(details.get("contact_phone")),
         "instagram": normalize_instagram(details.get("instagram")),
         "lat": lat,
@@ -564,6 +538,206 @@ def run_web_source(
                             store.mark_url_seen(url, source["id"], outcome, reason)
 
         return {"status": "done", **counts, "log": log, "error": None}
+    finally:
+        if owns_client:
+            client.close()
+
+
+def _is_instagram_url(url: Optional[str]) -> bool:
+    if not url:
+        return False
+    host = urlsplit(url.lower()).netloc.removeprefix("www.")
+    return host == "instagram.com" or host.endswith(".instagram.com")
+
+
+def rescrape_event(
+    event: Dict[str, Any],
+    *,
+    client: Optional[PoliteClient] = None,
+    dry_run: bool = False,
+) -> Tuple[Dict[str, Any], List[str]]:
+    """Re-fetch an existing event's source page and/or re-read its poster to enrich details.
+
+    Only fills missing or clearly improved fields (prize_pool, website_url, better booking_link,
+    paid pricing over a false-free default, contact info, rough city-centre pin). Never wipes
+    existing manually edited fields with blanks.
+    """
+    owns_client = client is None
+    client = client or PoliteClient()
+    sub = event.get("submission") or {}
+    source_url = normalize_link(sub.get("source_url"))
+
+    page_url: Optional[str] = None
+    if source_url and not _is_instagram_url(source_url):
+        page_url = source_url
+    elif event.get("website_url") and not _is_instagram_url(event.get("website_url")):
+        page_url = normalize_link(event.get("website_url"))
+    elif (
+        event.get("booking_link")
+        and not _is_instagram_url(event.get("booking_link"))
+        and not _is_form_url(event.get("booking_link"))
+    ):
+        page_url = normalize_link(event.get("booking_link"))
+
+    visible = ""
+    ext_booking: Optional[str] = None
+    ext_website: Optional[str] = None
+    page_prize: Optional[str] = None
+    inferred_price: Optional[int] = None
+    inferred_free: Optional[bool] = None
+    mapped_node: Optional[Dict[str, Any]] = None
+    final_page_url = page_url
+
+    try:
+        # 1. Re-fetch web page (if any)
+        if page_url:
+            try:
+                resp = client.get(page_url, check_robots=True)
+                page_html = resp.text
+                final_page_url = str(resp.url)
+                soup = BeautifulSoup(page_html, "html.parser")
+                visible = _visible_text(page_html, limit=3000)
+                nodes = extract_jsonld_events(page_html)
+                node = nodes[0] if nodes else {}
+                if node:
+                    mapped_node = jsonld_to_event(node, final_page_url)
+                ext_booking, ext_website = _find_event_links(soup, final_page_url, node)
+                page_prize = _infer_prize_pool(visible) or (
+                    _infer_prize_pool(mapped_node.get("description") or "") if mapped_node else None
+                )
+                inferred_price, inferred_free = _infer_price_from_text(visible)
+            except Exception:
+                # Page might be 404/blocked; still proceed to poster VLM read below.
+                pass
+
+        # 2. Re-read poster image with VLM (if poster exists)
+        vlm_details: Optional[Dict[str, Any]] = None
+        image_url = normalize_link(event.get("image_url"))
+        if image_url:
+            data, poster_info, _ = _download_poster(client, image_url)
+            if data and poster_info:
+                details = extract_poster_details(data, filename="rescrape-poster.jpg", context=visible)
+                if details.get("backend") != "heuristic":
+                    vlm_details = details
+
+        patch: Dict[str, Any] = {}
+        cur_booking = normalize_link(event.get("booking_link"))
+        cur_website = normalize_link(event.get("website_url"))
+        effective_booking = cur_booking
+
+        # Booking link: fill if missing, or upgrade off an aggregator page URL
+        vlm_booking = normalize_link(vlm_details.get("booking_link")) if vlm_details else None
+        best_booking = ext_booking or vlm_booking
+        if best_booking and (
+            not cur_booking
+            or (final_page_url and _same_site(cur_booking, final_page_url) and not _same_site(best_booking, final_page_url))
+        ):
+            patch["booking_link"] = best_booking
+            effective_booking = best_booking
+
+        # Official website ('Know more'): prefer non-form off-site website, else fall back
+        # to the event's listing page when booking_link is a bare registration form.
+        vlm_website = normalize_link(vlm_details.get("website_url")) if vlm_details else None
+        if vlm_website and _is_form_url(vlm_website):
+            vlm_website = None
+
+        best_website: Optional[str] = None
+        for cand in (ext_website, vlm_website):
+            if cand and not _is_form_url(cand) and not _same_url(cand, effective_booking):
+                # Prefer an off-site official website over the aggregator listing page
+                if final_page_url and not _same_site(cand, final_page_url):
+                    best_website = cand
+                    break
+                if best_website is None:
+                    best_website = cand
+
+        if not best_website and (
+            not effective_booking or _is_form_url(effective_booking)
+        ):
+            fallback = normalize_link(final_page_url or source_url)
+            if fallback and not _is_form_url(fallback) and not _same_url(fallback, effective_booking):
+                # Allow non-Instagram pages, or direct Instagram post/reel URLs ("DM for details")
+                if not _is_instagram_url(fallback) or any(seg in fallback.lower() for seg in ("/p/", "/reel/", "/reels/")):
+                    best_website = fallback
+
+        if best_website and (
+            not cur_website
+            or (final_page_url and _same_site(cur_website, final_page_url) and not _same_site(best_website, final_page_url))
+        ):
+            patch["website_url"] = best_website
+
+        # Prize pool: prefer VLM's reading from the poster, else page text regex
+        vlm_prize = (vlm_details.get("prize_pool") or "").strip()[:80] if vlm_details else ""
+        best_prize = vlm_prize or page_prize
+        if best_prize and not (event.get("prize_pool") or "").strip():
+            patch["prize_pool"] = best_prize
+
+        # Pricing: fix false-free defaults when poster or page clearly shows paid admission
+        cur_price = event.get("price") or 0
+        cur_is_free = bool(event.get("is_free"))
+        if cur_is_free or cur_price == 0:
+            raw_vlm = (vlm_details.get("raw") or {}) if vlm_details else {}
+            if vlm_details and raw_vlm.get("ticket_price"):
+                new_price = vlm_details["price"]
+                new_free = bool(vlm_details["isFree"])
+                if new_price > 0 or (cur_is_free and not new_free):
+                    patch["price"] = new_price
+                    patch["is_free"] = new_free
+            elif inferred_free is False:
+                if (inferred_price or 0) > 0:
+                    patch["price"] = inferred_price
+                    patch["is_free"] = False
+                elif cur_is_free:
+                    patch["price"] = 0
+                    patch["is_free"] = False
+
+        # Contacts: fill blanks only
+        if vlm_details:
+            if not event.get("contact_phone"):
+                phone = normalize_phone(vlm_details.get("contact_phone"))
+                if phone:
+                    patch["contact_phone"] = phone
+            if not event.get("instagram"):
+                ig = normalize_instagram(vlm_details.get("instagram"))
+                if ig:
+                    patch["instagram"] = ig
+
+        # Location: upgrade rough city-centre pin if VLM found a recognised Chennai venue/area
+        is_rough_pin = event.get("location_precision") == "city" or event.get("lat") is None
+        if not is_rough_pin and event.get("lat") is not None and event.get("lng") is not None:
+            geo_now = resolve_venue_coordinates(event.get("venue") or "", event.get("area") or "")
+            if (
+                geo_now["precision"] == "city"
+                and abs(geo_now["lat"] - event["lat"]) < 1e-6
+                and abs(geo_now["lng"] - event["lng"]) < 1e-6
+            ):
+                is_rough_pin = True
+        if is_rough_pin and vlm_details:
+            if vlm_details.get("venue") or vlm_details.get("area"):
+                v2, a2, lat2, lng2, prec2 = _locate_event(
+                    vlm_details.get("venue") or event.get("venue"),
+                    vlm_details.get("area") or event.get("area"),
+                    None,
+                    None,
+                )
+                if prec2 != "city" and in_chennai(lat2, lng2):
+                    patch.update(venue=v2, area=a2, lat=lat2, lng=lng2)
+
+        # Description: fill if empty
+        if not (event.get("description") or "").strip():
+            raw_desc = (vlm_details.get("description") if vlm_details else None) or (
+                mapped_node.get("description") if mapped_node else None
+            )
+            if raw_desc:
+                patch["description"] = summarize_description(event.get("title") or "", raw_desc)
+
+        # Drop no-op fields
+        patch = {k: v for k, v in patch.items() if event.get(k) != v}
+        if not patch or dry_run:
+            return event, sorted(patch.keys())
+
+        updated = store.update_event(event["id"], patch)
+        return (updated or {**event, **patch}), sorted(patch.keys())
     finally:
         if owns_client:
             client.close()
