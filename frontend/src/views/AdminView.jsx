@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   AlertCircle,
@@ -146,7 +146,9 @@ const toDraft = (ev) => ({
   end_date: toLocalInput(ev.end_date),
   is_free: Boolean(ev.is_free),
   price: ev.is_free ? '' : String(ev.price ?? ''),
+  prize_pool: ev.prize_pool || '',
   booking_link: ev.booking_link || '',
+  website_url: ev.website_url || '',
   contact_phone: ev.contact_phone || '',
   instagram: ev.instagram || '',
   description: ev.description || '',
@@ -158,7 +160,7 @@ const toDraft = (ev) => ({
 // Only send what changed, in the shape the API expects.
 const changesFrom = (original, draft) => {
   const out = {};
-  for (const key of ['title', 'category', 'venue', 'area', 'date', 'end_date', 'booking_link', 'contact_phone', 'instagram', 'description']) {
+  for (const key of ['title', 'category', 'venue', 'area', 'date', 'end_date', 'prize_pool', 'booking_link', 'website_url', 'contact_phone', 'instagram', 'description']) {
     if (draft[key] !== original[key]) out[key] = draft[key];
   }
   if (draft.is_featured !== original.is_featured) out.is_featured = draft.is_featured;
@@ -318,6 +320,14 @@ function EventEditor({ event, token, theme, open, onToggle, onChanged, onRemoved
       onChanged(updated);
     });
 
+  const rescrape = () =>
+    run('rescrape', async () => {
+      const res = await adminRequest(token, `/api/admin/events/${event.id}/rescrape`, { method: 'POST' });
+      const fields = res.updated_fields || [];
+      const msg = fields.length > 0 ? `Re-scraped: updated ${fields.join(', ')}.` : 'Re-scraped: no new details found.';
+      onChanged(res.event, msg);
+    });
+
   const remove = () =>
     run('delete', async () => {
       await adminRequest(token, `/api/admin/events/${event.id}`, { method: 'DELETE' });
@@ -423,6 +433,21 @@ function EventEditor({ event, token, theme, open, onToggle, onChanged, onRemoved
                 <dt className={labelClass}>Submitter contact (private)</dt>
                 <dd className="break-words">{sub.submitter_contact || <span className="italic text-muted">Not given</span>}</dd>
               </div>
+              {sub.source_url && (
+                <div>
+                  <dt className={labelClass}>Source page</dt>
+                  <dd className="break-all">
+                    <a
+                      href={sub.source_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-teal-700 hover:underline dark:text-teal-400"
+                    >
+                      {sub.source_url} <ExternalLink className="size-3 shrink-0" />
+                    </a>
+                  </dd>
+                </div>
+              )}
               {extractedBy && (
                 <div>
                   <dt className={labelClass}>Read by</dt>
@@ -535,9 +560,19 @@ function EventEditor({ event, token, theme, open, onToggle, onChanged, onRemoved
               </details>
             </div>
 
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+              <div>
+                <label className={labelClass} htmlFor={`link-${event.id}`}>Booking link</label>
+                <input id={`link-${event.id}`} type="url" value={draft.booking_link} onChange={set('booking_link')} className={inputClass} placeholder="https://" />
+              </div>
+              <div>
+                <label className={labelClass} htmlFor={`website-${event.id}`}>Official website (Know more)</label>
+                <input id={`website-${event.id}`} type="url" value={draft.website_url} onChange={set('website_url')} className={inputClass} placeholder="https://" />
+              </div>
+            </div>
             <div>
-              <label className={labelClass} htmlFor={`link-${event.id}`}>Booking link</label>
-              <input id={`link-${event.id}`} type="url" value={draft.booking_link} onChange={set('booking_link')} className={inputClass} placeholder="https://" />
+              <label className={labelClass} htmlFor={`prize-${event.id}`}>Prize pool (optional)</label>
+              <input id={`prize-${event.id}`} value={draft.prize_pool} onChange={set('prize_pool')} className={inputClass} placeholder="e.g. ₹15,000" />
             </div>
             <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
               <div>
@@ -550,7 +585,7 @@ function EventEditor({ event, token, theme, open, onToggle, onChanged, onRemoved
               </div>
             </div>
             <p className="-mt-3 text-xs italic text-muted">
-              Shown publicly as the event's button: booking link first, then Instagram, then phone. None of them = no button.
+              Shown publicly as the event's button: booking link first, then official website / Instagram post (Know more), then Instagram profile, then phone.
             </p>
             <div>
               <label className={labelClass} htmlFor={`desc-${event.id}`}>Description</label>
@@ -595,6 +630,16 @@ function EventEditor({ event, token, theme, open, onToggle, onChanged, onRemoved
               >
                 {busy === 'save' && <Loader2 className="size-4 animate-spin" />}
                 Save
+              </button>
+              <button
+                type="button"
+                onClick={rescrape}
+                disabled={Boolean(busy)}
+                title="Re-fetch the source page and re-read the poster to fill missing details"
+                className="flex cursor-pointer items-center gap-2 border border-line px-3.5 py-2.5 text-sm text-muted transition-colors hover:border-ink/40 hover:text-ink disabled:opacity-50 dark:hover:border-bone/40 dark:hover:text-bone"
+              >
+                <RefreshCw className={`size-4 ${busy === 'rescrape' ? 'animate-spin' : ''}`} />
+                {busy === 'rescrape' ? 'Re-scraping…' : 'Re-scrape'}
               </button>
               {event.status !== 'hidden' && (
                 <button
@@ -656,6 +701,7 @@ export default function AdminView({ theme }) {
   const [notice, setNotice] = useState('');
   const [timingFilter, setTimingFilter] = useState('all');
   const [endedOpen, setEndedOpen] = useState(false);
+  const tabCacheRef = useRef({});
 
   // Keep the review desk out of search engines.
   useEffect(() => {
@@ -673,6 +719,7 @@ export default function AdminView({ theme }) {
 
   const lock = useCallback((message = '') => {
     saveToken('');
+    tabCacheRef.current = {};
     setToken('');
     setGateError(message);
   }, []);
@@ -683,6 +730,7 @@ export default function AdminView({ theme }) {
     adminRequest(token, `/api/admin/events?status=${tab}`)
       .then((list) => {
         if (cancelled) return;
+        tabCacheRef.current[tab] = list;
         setEvents(list);
         setError('');
       })
@@ -707,8 +755,9 @@ export default function AdminView({ theme }) {
   const switchTab = (id) => {
     if (id === tab) return;
     if (EVENT_TABS.has(id)) {
-      setEvents([]);
-      setLoading(true);
+      const cached = tabCacheRef.current[id];
+      setEvents(cached || []);
+      setLoading(!cached);
     } else {
       setLoading(false);
     }
@@ -725,25 +774,40 @@ export default function AdminView({ theme }) {
     setGateError('');
   };
 
-  const handleChanged = (updated) => {
+  const handleChanged = (updated, customNotice) => {
     if (updated.status !== tab) {
-      setEvents((list) => list.filter((e) => e.id !== updated.id));
+      setEvents((list) => {
+        const next = list.filter((e) => e.id !== updated.id);
+        tabCacheRef.current[tab] = next;
+        return next;
+      });
+      // Invalidate the destination tab's cache so it reflects the moved event immediately.
+      delete tabCacheRef.current[updated.status];
       setOpenId(null);
       setNotice(
-        updated.status === 'published'
-          ? `"${updated.title}" is live.`
-          : updated.status === 'hidden'
-            ? `"${updated.title || 'Untitled poster'}" hidden.`
-            : `Moved to ${updated.status}.`,
+        customNotice ||
+          (updated.status === 'published'
+            ? `"${updated.title}" is live.`
+            : updated.status === 'hidden'
+              ? `"${updated.title || 'Untitled poster'}" hidden.`
+              : `Moved to ${updated.status}.`),
       );
     } else {
-      setEvents((list) => list.map((e) => (e.id === updated.id ? updated : e)));
-      setNotice('Saved.');
+      setEvents((list) => {
+        const next = list.map((e) => (e.id === updated.id ? updated : e));
+        tabCacheRef.current[tab] = next;
+        return next;
+      });
+      setNotice(customNotice || 'Saved.');
     }
   };
 
   const handleRemoved = (id) => {
-    setEvents((list) => list.filter((e) => e.id !== id));
+    setEvents((list) => {
+      const next = list.filter((e) => e.id !== id);
+      tabCacheRef.current[tab] = next;
+      return next;
+    });
     setOpenId(null);
     setNotice('Deleted.');
   };

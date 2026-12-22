@@ -17,16 +17,40 @@ const CATEGORY_NAMES = {
 };
 
 const INSTAGRAM_HANDLE = /^[A-Za-z0-9._]{1,30}$/;
+const INSTAGRAM_POST = /^https?:\/\/(www\.)?instagram\.com\/(p|reel|reels|tv)\//i;
 const PHONE = /^\+\d{8,15}$/;
 
-// The one way to book or ask about this event, best first: booking link, then the
-// organiser's Instagram, then their phone. None of them = no button.
+// The primary way to book or learn about this event: booking link first, then official
+// website / Instagram post ("Know more"), then organiser Instagram profile, then phone.
 const contactAction = (event) => {
-  const link = safeLink(event.booking_link);
-  if (link) return { href: link, label: event.isFree ? 'Register' : 'Book Tickets', external: true };
   const handle = (event.instagram || '').replace(/^@/, '');
-  if (INSTAGRAM_HANDLE.test(handle)) {
-    return { href: `https://www.instagram.com/${handle}/`, label: 'Instagram', external: true, note: `@${handle}` };
+  const validHandle = INSTAGRAM_HANDLE.test(handle) ? handle : null;
+
+  const link = safeLink(event.booking_link);
+  if (link) {
+    if (INSTAGRAM_POST.test(link)) {
+      return {
+        href: link,
+        label: 'Know more',
+        external: true,
+        ...(validHandle ? { note: `@${validHandle}` } : {}),
+      };
+    }
+    return { href: link, label: event.isFree ? 'Register' : 'Book Tickets', external: true };
+  }
+
+  const website = safeLink(event.website_url);
+  if (website) {
+    return {
+      href: website,
+      label: 'Know more',
+      external: true,
+      ...(INSTAGRAM_POST.test(website) && validHandle ? { note: `@${validHandle}` } : {}),
+    };
+  }
+
+  if (validHandle) {
+    return { href: `https://www.instagram.com/${validHandle}/`, label: 'Instagram', external: true, note: `@${validHandle}` };
   }
   if (PHONE.test(event.contact_phone || '')) {
     return { href: `tel:${event.contact_phone}`, label: 'Call', phone: true, note: event.contact_phone };
@@ -44,6 +68,9 @@ const safeLink = (url) => {
   }
 };
 
+const sameUrl = (a, b) =>
+  Boolean(a && b) && a.trim().replace(/\/+$/, '').toLowerCase() === b.trim().replace(/\/+$/, '').toLowerCase();
+
 export default function EventDrawer({ event, onClose }) {
   const { isSaved, toggleSaved } = useUser();
   const saved = isSaved(event.id);
@@ -51,6 +78,8 @@ export default function EventDrawer({ event, onClose }) {
   const [zoomed, setZoomed] = useState(false);
 
   const action = contactAction(event);
+  const rawWebsite = safeLink(event.website_url);
+  const knowMoreUrl = rawWebsite && !sameUrl(rawWebsite, action?.href) ? rawWebsite : null;
   const priceTone = event.isFree ? 'text-teal-700 dark:text-teal-400' : 'text-yellow-700 dark:text-yellow-500';
 
   useEffect(() => {
@@ -77,7 +106,8 @@ export default function EventDrawer({ event, onClose }) {
     ['Neighbourhood', event.area],
     ['Date', formatLongDate(event.date)],
     ['Timings', formatTimeRange(event.date, event.end_date)],
-    ['Admission', event.isFree ? 'Free entry' : `${formatPrice(event)} per guest`],
+    ['Admission', event.isFree ? 'Free entry' : event.price > 0 ? `${formatPrice(event)} per guest` : 'Paid'],
+    ...(event.prize_pool ? [['Prize Pool', event.prize_pool]] : []),
   ];
 
   const closeLightbox = () => {
@@ -183,7 +213,9 @@ export default function EventDrawer({ event, onClose }) {
               {details.map(([term, value]) => (
                 <div key={term} className="grid grid-cols-[6.5rem_1fr] gap-4 sm:grid-cols-[8.5rem_1fr] border-b border-line py-4 text-sm">
                   <dt className="italic text-muted">{term}</dt>
-                  <dd>{value}</dd>
+                  <dd className={term === 'Prize Pool' ? 'font-medium text-yellow-700 dark:text-yellow-400' : undefined}>
+                    {value}
+                  </dd>
                 </div>
               ))}
             </dl>
@@ -195,24 +227,42 @@ export default function EventDrawer({ event, onClose }) {
             <p className="text-xs italic text-muted">{event.isFree ? 'Admission' : 'Per guest'}</p>
             <p className={`mt-1 font-display text-4xl leading-none ${priceTone}`}>{formatPrice(event)}</p>
           </div>
-          {action && (
+          {(action || knowMoreUrl) && (
             <div className="flex shrink-0 flex-col items-end gap-1.5">
-              <a
-                href={action.href}
-                {...(action.external ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
-                className="cursor-pointer group inline-flex items-center gap-3 bg-ink px-5 pb-3 pt-3.5 font-display text-lg sm:gap-4 sm:px-7 sm:pb-3.5 sm:pt-4 sm:text-xl tracking-[0.14em] text-ivory transition-colors duration-300 hover:bg-teal-700 focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-teal-600 dark:bg-bone dark:text-ink dark:hover:bg-teal-400"
-              >
-                {action.label}
-                {action.phone ? (
-                  <Phone className="-mt-1 size-4" strokeWidth={1.5} />
-                ) : (
-                  <ArrowUpRight
-                    className="-mt-1 size-4 transition-transform duration-300 group-hover:-translate-y-0.5 group-hover:translate-x-0.5"
-                    strokeWidth={1.5}
-                  />
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {knowMoreUrl && (
+                  <a
+                    href={knowMoreUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="cursor-pointer group inline-flex items-center gap-2 border border-line px-4 pb-3 pt-3.5 font-display text-base sm:px-5 sm:pb-3.5 sm:pt-4 sm:text-lg tracking-[0.14em] text-ink transition-colors duration-300 hover:border-ink/50 hover:text-teal-700 focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-teal-600 dark:text-bone dark:hover:border-bone/50 dark:hover:text-teal-400"
+                  >
+                    Know more
+                    <ArrowUpRight
+                      className="-mt-0.5 size-4 transition-transform duration-300 group-hover:-translate-y-0.5 group-hover:translate-x-0.5"
+                      strokeWidth={1.5}
+                    />
+                  </a>
                 )}
-              </a>
-              {action.note && <span className="text-xs text-muted">{action.note}</span>}
+                {action && (
+                  <a
+                    href={action.href}
+                    {...(action.external ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+                    className="cursor-pointer group inline-flex items-center gap-3 bg-ink px-5 pb-3 pt-3.5 font-display text-lg sm:gap-4 sm:px-7 sm:pb-3.5 sm:pt-4 sm:text-xl tracking-[0.14em] text-ivory transition-colors duration-300 hover:bg-teal-700 focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-teal-600 dark:bg-bone dark:text-ink dark:hover:bg-teal-400"
+                  >
+                    {action.label}
+                    {action.phone ? (
+                      <Phone className="-mt-1 size-4" strokeWidth={1.5} />
+                    ) : (
+                      <ArrowUpRight
+                        className="-mt-1 size-4 transition-transform duration-300 group-hover:-translate-y-0.5 group-hover:translate-x-0.5"
+                        strokeWidth={1.5}
+                      />
+                    )}
+                  </a>
+                )}
+              </div>
+              {action?.note && <span className="text-xs text-muted">{action.note}</span>}
             </div>
           )}
         </div>
