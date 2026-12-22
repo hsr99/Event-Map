@@ -6,6 +6,8 @@ Usage:
     python tools/scrape_web.py                   # queued web runs + all due web sources (6h)
     python tools/scrape_web.py --run-id 42       # process one specific queued run (Scrape now)
     python tools/scrape_web.py --source 7 --dry-run
+    python tools/scrape_web.py --refresh         # re-scrape existing review & published events
+    python tools/scrape_web.py --refresh --event 26
 """
 import argparse
 import os
@@ -19,7 +21,8 @@ sys.path.insert(0, str(ROOT_DIR))
 from backend import store  # noqa: E402
 from backend.notify import send_telegram  # noqa: E402
 from backend.scrapers import runs  # noqa: E402
-from backend.scrapers.web import DEFAULT_AI_BUDGET, run_web_source  # noqa: E402
+from backend.scrapers.http import PoliteClient  # noqa: E402
+from backend.scrapers.web import DEFAULT_AI_BUDGET, rescrape_event, run_web_source  # noqa: E402
 
 
 def _admin_url() -> str:
@@ -119,11 +122,37 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Run scheduled or queued website scrapes.")
     ap.add_argument("--run-id", type=int, help="process one specific queued scrape_runs ID")
     ap.add_argument("--source", type=int, help="run one specific scrape_sources ID directly")
-    ap.add_argument("--dry-run", action="store_true", help="with --source: print results without saving")
+    ap.add_argument("--refresh", action="store_true", help="re-scrape existing review/published events to enrich missing fields")
+    ap.add_argument("--event", type=int, help="with --refresh: re-scrape only this single event ID")
+    ap.add_argument("--dry-run", action="store_true", help="with --source or --refresh: print results without saving")
     ap.add_argument("--ai-budget", type=int, default=DEFAULT_AI_BUDGET, help="max VLM reads for this run")
     args = ap.parse_args()
 
     budget = {"remaining": args.ai_budget}
+
+    if args.refresh:
+        if args.event is not None:
+            ev = store.get_admin_event(args.event)
+            if not ev:
+                print(f"[WebScrape] Event #{args.event} not found.", file=sys.stderr)
+                return 1
+            targets = [ev]
+        else:
+            targets = store.list_admin_events("review") + store.list_admin_events("published")
+        print(f"[WebScrape] Refreshing {len(targets)} event(s){' (dry run)' if args.dry_run else ''}...")
+        updated_count = 0
+        with PoliteClient() as client:
+            for ev in targets:
+                _, changed = rescrape_event(ev, client=client, dry_run=args.dry_run)
+                title = (ev.get("title") or "Untitled")[:50]
+                if changed:
+                    updated_count += 1
+                    verb = "would update" if args.dry_run else "updated"
+                    print(f"  [#{ev['id']}] {title} -> {verb}: {', '.join(changed)}")
+                else:
+                    print(f"  [#{ev['id']}] {title} -> no new details")
+        print(f"\n[WebScrape] Refresh done: {updated_count}/{len(targets)} event(s) had new details.")
+        return 0
 
     if args.source is not None:
         src = store.get_scrape_source(args.source)

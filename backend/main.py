@@ -14,6 +14,7 @@ import hmac
 import html
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Dict, Optional, Tuple
 
@@ -32,6 +33,7 @@ from backend.geocoder import resolve_venue_coordinates
 from backend.posters import MAX_POSTER_BYTES, InvalidPoster, inspect_poster
 from backend.ratelimit import client_ip, enforce, limiter
 from backend.scrapers import runs as scrape_runs
+from backend.scrapers.web import rescrape_event
 
 app = FastAPI(
     title="Gathr Chennai Event Map API",
@@ -110,13 +112,13 @@ def parse_datetime(value: Optional[str], field: str, required: bool = False) -> 
     return text
 
 
-def check_link(value: Optional[str]) -> str:
-    link = clean_text(value, "Booking link", 500)
+def check_link(value: Optional[str], field: str = "Booking link") -> str:
+    link = clean_text(value, field, 500)
     if not link:
         return link
     fixed = normalize_link(link)  # 'bit.ly/xyz' -> 'https://bit.ly/xyz'
     if not fixed:
-        raise HTTPException(status_code=422, detail="Booking link must be a web address, e.g. https://...")
+        raise HTTPException(status_code=422, detail=f"{field} must be a web address, e.g. https://...")
     return fixed
 
 
@@ -154,16 +156,19 @@ def from_extraction(details: Dict[str, Any]) -> Dict[str, Any]:
         out["category"] = details["category"]
     if raw.get("date"):
         out["date"], out["end_date"] = details["date"], details.get("end_date")
-    for key in ("venue", "area", "description"):
+    for key in ("venue", "area", "description", "prize_pool"):
         if details.get(key):
             out[key] = details[key]
     if raw.get("ticket_price"):
         out["price"], out["is_free"] = details["price"], details["is_free"]
-    for key, clean in (("booking_link", normalize_link), ("contact_phone", normalize_phone),
-                       ("instagram", normalize_instagram)):
+    for key, clean in (("booking_link", normalize_link), ("website_url", normalize_link),
+                       ("contact_phone", normalize_phone), ("instagram", normalize_instagram)):
         value = clean(details.get(key))
         if value:
             out[key] = value
+    if out.get("website_url") and out.get("booking_link"):
+        if out["website_url"].rstrip("/").lower() == out["booking_link"].rstrip("/").lower():
+            out.pop("website_url", None)
     return out
 
 
@@ -346,6 +351,8 @@ async def extract_poster(request: Request, poster: UploadFile = File(...)):
         "area": area or "",
         "description": found.get("description", ""),
         "booking_link": found.get("booking_link", ""),
+        "website_url": found.get("website_url", ""),
+        "prize_pool": found.get("prize_pool", ""),
         "contact_phone": found.get("contact_phone", ""),
         "instagram": found.get("instagram", ""),
         "needs_review": details.get("needs_review", []),
@@ -373,6 +380,8 @@ async def submit_event(
     is_free: Optional[str] = Form(""),
     description: Optional[str] = Form(""),
     booking_link: Optional[str] = Form(""),
+    website_url: Optional[str] = Form(""),
+    prize_pool: Optional[str] = Form(""),
     contact_phone: Optional[str] = Form(""),
     instagram: Optional[str] = Form(""),
     contact: Optional[str] = Form(""),
@@ -402,6 +411,8 @@ async def submit_event(
         "end_date": parse_datetime(end_date, "End date"),
         "description": clean_text(description, "Description", 2000),
         "booking_link": check_link(booking_link),
+        "website_url": check_link(website_url, "Official website") or None,
+        "prize_pool": clean_text(prize_pool, "Prize pool", 80) or None,
         "contact_phone": check_phone(contact_phone),
         "instagram": check_instagram(instagram),
         "status": "review",
@@ -434,7 +445,7 @@ async def submit_event(
         extracted_raw = details.get("raw")
         found = from_extraction(details)
         for key in ("title", "category", "venue", "area", "date", "end_date", "description",
-                    "booking_link", "contact_phone", "instagram"):
+                    "booking_link", "website_url", "prize_pool", "contact_phone", "instagram"):
             if not event.get(key) and found.get(key):
                 event[key] = found[key]
 
@@ -546,6 +557,8 @@ class EventEdit(BaseModel):
     is_free: Optional[bool] = None
     description: Optional[str] = None
     booking_link: Optional[str] = None
+    website_url: Optional[str] = None
+    prize_pool: Optional[str] = None
     contact_phone: Optional[str] = None
     instagram: Optional[str] = None
     lat: Optional[float] = None
@@ -599,6 +612,10 @@ def admin_edit_event(event_id: int, edit: EventEdit):
         fields["description"] = clean_text(given["description"], "Description", 2000)
     if "booking_link" in given:
         fields["booking_link"] = check_link(given["booking_link"])
+    if "website_url" in given:
+        fields["website_url"] = check_link(given["website_url"], "Official website") or None
+    if "prize_pool" in given:
+        fields["prize_pool"] = clean_text(given["prize_pool"], "Prize pool", 80) or None
     if "contact_phone" in given:
         fields["contact_phone"] = check_phone(given["contact_phone"])
     if "instagram" in given:
@@ -647,6 +664,14 @@ def admin_set_status(event_id: int, change: StatusChange):
             raise HTTPException(status_code=422, detail=f"Fill in the {describe_missing(missing)} before publishing.")
     store.set_status(event_id, change.status)
     return with_location_note(admin_event_or_404(event_id))
+
+
+@app.post("/api/admin/events/{event_id}/rescrape", dependencies=[Depends(require_admin)])
+async def admin_rescrape_event(event_id: int):
+    """Re-fetch an event's source page and/or re-read its poster to fill missing details."""
+    current = with_location_note(admin_event_or_404(event_id))
+    updated, changed = await run_in_threadpool(rescrape_event, current)
+    return {"event": with_location_note(updated), "updated_fields": changed}
 
 
 @app.delete("/api/admin/events/{event_id}", dependencies=[Depends(require_admin)])
@@ -781,15 +806,39 @@ def _trigger_scrape(kind: str, source_id: Optional[int] = None) -> Dict[str, Any
 
 @app.get("/api/admin/sources", dependencies=[Depends(require_admin)])
 def admin_list_sources():
-    sources = store.list_scrape_sources()
-    latest = store.latest_runs_by_source()
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        sources_fut = pool.submit(store.list_scrape_sources)
+        latest_fut = pool.submit(store.latest_runs_by_source)
+        ig_rows_fut = pool.submit(
+            lambda: store.client().table("events").select("instagram").not_.is_("instagram", "null").limit(1000).execute().data
+        )
+        agent_fut = pool.submit(scrape_runs.agent_status)
+        cd_fut = pool.submit(_cooldown_payload)
+
+        sources = sources_fut.result()
+        latest = latest_fut.result()
+        ig_rows = ig_rows_fut.result()
+        agent = agent_fut.result()
+        cooldown = cd_fut.result()
+
+    watched = {(s.get("target") or "").lower() for s in sources if s.get("kind") == "instagram"}
+    counts: Dict[str, int] = {}
+    for row in ig_rows:
+        handle = (row.get("instagram") or "").strip().lstrip("@").lower()
+        if handle and handle not in watched:
+            counts[handle] = counts.get(handle, 0) + 1
+    suggested = [
+        {"handle": h, "event_count": c}
+        for h, c in sorted(counts.items(), key=lambda kv: kv[1], reverse=True)[:15]
+    ]
+
     for src in sources:
         src["last_run"] = latest.get(src["id"])
     return {
         "sources": sources,
-        "suggested_instagram": store.suggested_instagram_accounts(),
-        "agent": scrape_runs.agent_status(),
-        "instagram_cooldown": _cooldown_payload(),
+        "suggested_instagram": suggested,
+        "agent": agent,
+        "instagram_cooldown": cooldown,
     }
 
 
