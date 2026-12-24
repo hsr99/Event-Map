@@ -352,7 +352,9 @@ def run_instagram_sources(
                         handle, post, dry_run=dry_run, auto_publish=auto_pub, source_id=source_id
                     )
                 except Exception as exc:
-                    outcome, reason = "skipped", f"error ({type(exc).__name__}: {str(exc)[:100]})"
+                    # Not marked as seen, so a passing failure is tried again next run.
+                    outcome, reason = "retry", f"error ({type(exc).__name__}: {str(exc)[:100]})"
+                    print(f"    {link} retry next run: {reason}")
 
                 budget -= 1
                 if outcome in ("added", "published", "skipped"):

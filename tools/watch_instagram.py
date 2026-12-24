@@ -16,6 +16,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR))
 
 from backend import store  # noqa: E402
+from backend.scrapers import runs  # noqa: E402
 from backend.scrapers.instagram import (  # noqa: E402
     MAX_POSTERS_PER_RUN,
     run_instagram_sources,
@@ -35,11 +36,35 @@ def main() -> int:
         print("[Instagram] No enabled Instagram accounts in Supabase. Add them in /admin -> Sources.")
         return 1
 
-    res = run_instagram_sources(
-        sources,
-        limit=args.limit,
-        dry_run=args.dry_run,
-        force_auto_publish=args.auto_publish,
+    # Same cooldown as "Scrape now": a dry run reads Instagram too, so it counts.
+    cooldown = runs.instagram_cooldown_left()
+    if cooldown:
+        left, reason = cooldown
+        print(f"[Instagram] {reason} Try again in {runs.format_duration(left)}.")
+        return 3
+
+    run_id = store.create_scrape_run(kind="instagram", trigger="manual", status="running")["id"]
+    try:
+        res = run_instagram_sources(
+            sources,
+            limit=args.limit,
+            dry_run=args.dry_run,
+            force_auto_publish=args.auto_publish,
+        )
+    except BaseException as exc:  # includes Ctrl+C: never leave the run marked "running"
+        runs.finish(run_id, status="failed", error=f"Manual run stopped: {type(exc).__name__}")
+        raise
+
+    runs.finish(
+        run_id,
+        # "failed" means setup didn't pass and nothing was read, so no cooldown.
+        status="cancelled" if res["status"] == "failed" else res["status"],
+        found=res["found"],
+        added=res["added"],
+        published=res["published"],
+        skipped=res["skipped"],
+        log=res["log"],
+        error=res["error"],
     )
 
     if res["status"] == "blocked":
