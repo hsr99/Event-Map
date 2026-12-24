@@ -26,7 +26,8 @@ from backend import dedupe, store
 from backend.caption_check import check_caption, rules_out
 from backend.contacts import normalize_instagram, normalize_link, normalize_phone
 from backend.extractor import extract_poster_details
-from backend.geocoder import resolve_venue_coordinates
+from backend.geocoder import choose_area
+from backend.places import pin_venue
 from backend.posters import InvalidPoster, inspect_poster
 from backend.qr import apply_qr
 from backend.scrapers import in_chennai, is_over, is_too_far
@@ -145,16 +146,16 @@ def new_posts(posts: List[Dict[str, Any]], seen_ids: set, cutoff: datetime) -> L
     return [p for p in latest if p["date"] >= cutoff and p["shortcode"] not in seen_ids and p["image_url"]]
 
 
-def _build_event_from_details(details: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
-    geo = resolve_venue_coordinates(details["venue"], details["area"])
+def _build_event_from_details(details: Dict[str, Any], save: bool = True) -> Tuple[Dict[str, Any], List[str]]:
+    geo = pin_venue(details["venue"], details["area"], save=save)
     review = list(details["needs_review"])
-    if geo["precision"] == "city":
+    if geo["precision"] in ("city", "road"):
         review.append("location")
     event = {
         "title": details["title"][:200],
         "category": details["category"],
         "venue": geo.get("venue") or details["venue"] or "Chennai, Tamil Nadu",
-        "area": geo["area"] if geo["precision"] == "venue" else (details["area"] or geo["area"]),
+        "area": choose_area(details["area"], geo),
         "date": details["date"],
         "end_date": details["end_date"],
         "price": details["price"],
@@ -232,7 +233,7 @@ def handle_post(
         say(f"skip, '{details['title'][:40]}' {reason}")
         return "skipped", reason
 
-    event, review = _build_event_from_details(details)
+    event, review = _build_event_from_details(details, save=not dry_run)
     event["instagram"] = event["instagram"] or handle
     qr = apply_qr(event, data)
     review.extend(qr["flags"])

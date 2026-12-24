@@ -25,7 +25,8 @@ from backend import dedupe, store
 from backend.classify import classify_event, summarize_description
 from backend.contacts import normalize_instagram, normalize_link, normalize_phone
 from backend.extractor import extract_poster_details
-from backend.geocoder import resolve_venue_coordinates
+from backend.geocoder import choose_area
+from backend.places import pin_venue
 from backend.posters import InvalidPoster, PosterInfo, inspect_poster
 from backend.qr import apply_qr
 from backend.scrapers import in_chennai, is_over, is_too_far
@@ -112,15 +113,16 @@ def _locate_event(
     area: Optional[str],
     lat: Optional[float],
     lng: Optional[float],
+    save: bool = True,
 ) -> Tuple[Optional[str], Optional[str], Optional[float], Optional[float], str]:
     """Use explicit JSON-LD coordinates when provided; otherwise run the Chennai geocoder."""
-    geo = resolve_venue_coordinates(venue or "", area or "")
+    geo = pin_venue(venue or "", area or "", lookup=lat is None or lng is None, save=save)
     if lat is not None and lng is not None:
         resolved_area = area or geo["area"]
         resolved_venue = venue or geo.get("venue")
         return resolved_venue, resolved_area, lat, lng, "jsonld"
     resolved_venue = geo.get("venue") or venue or None
-    resolved_area = geo["area"] if geo["precision"] == "venue" else (area or geo["area"])
+    resolved_area = choose_area(area, geo)
     return resolved_venue, resolved_area, geo["lat"], geo["lng"], geo["precision"]
 
 
@@ -178,7 +180,7 @@ def _process_structured(
         return "skipped", "outside Chennai"
 
     venue, area, lat, lng, precision = _locate_event(
-        mapped["venue"], mapped["area"], mapped["lat"], mapped["lng"]
+        mapped["venue"], mapped["area"], mapped["lat"], mapped["lng"], save=not dry_run
     )
     if not in_chennai(lat, lng):
         return "skipped", "outside Chennai"
@@ -214,7 +216,7 @@ def _process_structured(
 
     # If JSON-LD still left gaps (unknown price or rough city pin) and we have a
     # poster + AI budget, use the VLM to read those missing details off the poster.
-    needs_vlm_fill = (not price_known) or (precision == "city")
+    needs_vlm_fill = (not price_known) or (precision in ("city", "road"))
     if needs_vlm_fill and data and poster_info and budget["remaining"] > 0 and not dry_run:
         budget["remaining"] -= 1
         details = extract_poster_details(data, filename="web-poster.jpg", context=visible)
@@ -226,11 +228,11 @@ def _process_structured(
                 is_free = details["isFree"]
                 price_known = True
                 flags = [f for f in flags if f != "price_unknown"]
-            if precision == "city" and (details.get("venue") or details.get("area")):
+            if precision in ("city", "road") and (details.get("venue") or details.get("area")):
                 v2, a2, lat2, lng2, prec2 = _locate_event(
                     details.get("venue") or venue, details.get("area") or area, None, None
                 )
-                if prec2 != "city" and in_chennai(lat2, lng2):
+                if prec2 not in ("city", "road") and in_chennai(lat2, lng2):
                     venue, area, lat, lng, precision = v2, a2, lat2, lng2, prec2
             if not prize_pool and details.get("prize_pool"):
                 prize_pool = details["prize_pool"]
@@ -264,8 +266,8 @@ def _process_structured(
     if qr["pin"]:
         precision = "qr"
     review_reasons: List[str] = list(flags) + qr["flags"]
-    if precision == "city":
-        review_reasons.append("rough city-centre pin")
+    if precision in ("city", "road"):
+        review_reasons.append("rough pin")
     if img_err:
         review_reasons.append(f"poster skipped: {img_err}")
 
@@ -353,7 +355,9 @@ def _process_unstructured(
     if is_too_far(details, now):
         return "skipped", f"more than 120 days out ({details['date'][:10]})", True
 
-    venue, area, lat, lng, precision = _locate_event(details.get("venue"), details.get("area"), None, None)
+    venue, area, lat, lng, precision = _locate_event(
+        details.get("venue"), details.get("area"), None, None, save=not dry_run
+    )
     if not in_chennai(lat, lng):
         return "skipped", "outside Chennai", True
 
@@ -402,8 +406,8 @@ def _process_unstructured(
     if details.get("needs_review"):
         review_reasons.extend(details["needs_review"])
     review_reasons.extend(qr["flags"])
-    if precision == "city":
-        review_reasons.append("rough city-centre pin")
+    if precision in ("city", "road"):
+        review_reasons.append("rough pin")
     if matches:
         review_reasons.append("possible duplicate of " + ", ".join(f"#{m['id']}" for m in matches[:3]))
 
@@ -714,11 +718,11 @@ def rescrape_event(
                     patch["instagram"] = ig
 
         # Location: upgrade rough city-centre pin if VLM found a recognised Chennai venue/area
-        is_rough_pin = event.get("location_precision") == "city" or event.get("lat") is None
+        is_rough_pin = event.get("location_precision") in ("city", "road") or event.get("lat") is None
         if not is_rough_pin and event.get("lat") is not None and event.get("lng") is not None:
             geo_now = resolve_venue_coordinates(event.get("venue") or "", event.get("area") or "")
             if (
-                geo_now["precision"] == "city"
+                geo_now["precision"] in ("city", "road")
                 and abs(geo_now["lat"] - event["lat"]) < 1e-6
                 and abs(geo_now["lng"] - event["lng"]) < 1e-6
             ):
@@ -731,7 +735,7 @@ def rescrape_event(
                     None,
                     None,
                 )
-                if prec2 != "city" and in_chennai(lat2, lng2):
+                if prec2 not in ("city", "road") and in_chennai(lat2, lng2):
                     patch.update(venue=v2, area=a2, lat=lat2, lng=lng2)
 
         # Description: fill if empty

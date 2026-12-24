@@ -95,7 +95,8 @@ const PRECISION_NOTES = {
   venue: { text: 'Exact venue pin', tone: 'ok' },
   area: { text: 'Pinned to the neighbourhood centre, not the exact venue', tone: 'warn' },
   city: { text: 'Pinned to the centre of Chennai: venue not recognised. Set the area or adjust the pin.', tone: 'bad' },
-  manual: { text: 'Pin set by hand', tone: 'ok' },
+  road: { text: 'Only a long road is named (ECR, OMR): the pin is a general point. Check it.', tone: 'bad' },
+  manual: { text: 'Pin set by hand, from a map lookup or from a QR code', tone: 'ok' },
 };
 
 // Session-only storage: automatically logged out as soon as the tab or browser closes.
@@ -380,7 +381,7 @@ function EventEditor({ event, token, theme, open, onToggle, onChanged, onRemoved
                 <Copy className="size-3" /> Possible duplicate
               </span>
             )}
-            {event.location_precision === 'city' && (
+            {['city', 'road'].includes(event.location_precision) && (
               <span className="border border-rose-500/50 px-1.5 py-0.5 text-rose-700 dark:text-rose-300">Rough pin</span>
             )}
             {sub.source && <span className="border border-line px-1.5 py-0.5 text-muted">{sub.source.replace('_', ' ')}</span>}

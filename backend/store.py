@@ -358,7 +358,15 @@ def upload_poster(data: bytes, poster: PosterInfo) -> str:
 # Venues & reports
 # --------------------------------------------------------------------------- #
 def list_venues() -> List[Dict[str, Any]]:
-    return client().table("venues").select("*").order("area").order("name").execute().data
+    """Venues a person has confirmed (used for the submit form's suggestions)."""
+    q = client().table("venues").select("*").eq("is_verified", True)
+    return q.order("area").order("name").execute().data
+
+
+def list_saved_pins() -> List[Dict[str, Any]]:
+    """Every remembered venue pin, confirmed ones first."""
+    q = client().table("venues").select("name,area,lat,lng,is_verified")
+    return q.order("is_verified", desc=True).limit(5000).execute().data
 
 
 def upsert_venues(venues: List[Dict[str, Any]]) -> None:

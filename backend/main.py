@@ -28,8 +28,9 @@ from pydantic import BaseModel
 
 from backend import dedupe, store
 from backend.contacts import normalize_instagram, normalize_link, normalize_phone
+from backend.places import remember_venue
 from backend.extractor import extract_poster_details
-from backend.geocoder import resolve_venue_coordinates
+from backend.geocoder import choose_area, resolve_venue_coordinates
 from backend.posters import MAX_POSTER_BYTES, InvalidPoster, inspect_poster
 from backend.ratelimit import client_ip, enforce, limiter
 from backend.scrapers import runs as scrape_runs
@@ -135,9 +136,7 @@ def locate(venue: Optional[str], area: Optional[str]) -> Tuple[Optional[str], Op
         return venue or None, area or None, {}
     geo = resolve_venue_coordinates(venue or "", area or "")
     venue = geo.get("venue") or venue or None
-    if geo["precision"] == "venue" or not area:
-        area = geo["area"]
-    return venue, area, geo
+    return venue, choose_area(area, geo), geo
 
 
 def from_extraction(details: Dict[str, Any]) -> Dict[str, Any]:
@@ -637,6 +636,10 @@ def admin_edit_event(event_id: int, edit: EventEdit):
             raise HTTPException(status_code=422, detail="That pin is outside Chennai.")
         else:
             fields["lat"], fields["lng"] = lat, lng
+            moved = (lat, lng) != (current.get("lat"), current.get("lng"))
+            if moved:  # remember a corrected pin, so this venue is right next time
+                remember_venue(fields.get("venue", current.get("venue")),
+                               fields.get("area", current.get("area")), lat, lng, verified=True)
     elif "venue" in fields or "area" in fields:
         # Place changed and no pin given: re-pin from the new venue/area.
         venue = fields.get("venue", current.get("venue"))
