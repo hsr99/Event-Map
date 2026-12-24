@@ -286,6 +286,7 @@ function EventEditor({ event, token, theme, open, onToggle, onChanged, onRemoved
   const missing = [...new Set((event.missing || []).map((f) => FIELD_LABELS[f] || f))];
   const sub = event.submission || {};
   const extractedBy = sub.extracted_data?._backend || sub.extracted_data?.backend;
+  const confidence = sub.extracted_data?.confidence; // as judged when the event was imported
   const precision = PRECISION_NOTES[event.location_precision];
   const hasPin = typeof event.lat === 'number' && typeof event.lng === 'number';
   const duplicates = event.duplicates || [];
@@ -376,6 +377,18 @@ function EventEditor({ event, token, theme, open, onToggle, onChanged, onRemoved
                 Check price
               </span>
             )}
+            {confidence && (
+              <span
+                title={[...confidence.reasons, ...confidence.notes].join('\n')}
+                className={`border px-1.5 py-0.5 ${
+                  confidence.level === 'high'
+                    ? 'border-teal-600/50 text-teal-700 dark:text-teal-400'
+                    : 'border-rose-500/50 text-rose-700 dark:text-rose-300'
+                }`}
+              >
+                {confidence.level === 'high' ? 'High confidence' : 'Low confidence'}
+              </span>
+            )}
             {duplicates.length > 0 && (
               <span className="flex items-center gap-1 border border-rose-500/60 bg-rose-500/5 px-1.5 py-0.5 text-rose-700 dark:text-rose-300">
                 <Copy className="size-3" /> Possible duplicate
@@ -392,6 +405,16 @@ function EventEditor({ event, token, theme, open, onToggle, onChanged, onRemoved
       </button>
 
       {/* Editor */}
+      {open && confidence && (confidence.reasons.length > 0 || confidence.notes.length > 0) && (
+        <div className="border-t border-line px-4 py-3 text-sm">
+          <p className="font-medium">Why this needs a look (at import)</p>
+          <ul className="mt-1 list-disc pl-5 text-muted">
+            {[...confidence.reasons, ...confidence.notes].map((reason) => (
+              <li key={reason}>{reason}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {open && duplicates.length > 0 && (
         <div className="border-t border-rose-500/40 bg-rose-500/[0.04] p-4 sm:px-6">
           <p className="flex items-center gap-2 text-sm font-medium text-rose-700 dark:text-rose-300">

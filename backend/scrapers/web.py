@@ -23,6 +23,7 @@ from bs4 import BeautifulSoup
 
 from backend import dedupe, store
 from backend.classify import classify_event, summarize_description
+from backend.confidence import assess
 from backend.contacts import normalize_instagram, normalize_link, normalize_phone
 from backend.extractor import extract_poster_details
 from backend.geocoder import choose_area
@@ -282,11 +283,17 @@ def _process_structured(
     if missing:
         review_reasons.append("missing " + ", ".join(missing))
 
-    can_publish = bool(source.get("auto_publish")) and not review_reasons and not missing
+    confidence = assess(event, precision=precision, duplicates=matches, notes=review_reasons, now=now)
+    if confidence["level"] == "drop":
+        return "skipped", "; ".join(confidence["reasons"])
+
+    can_publish = (bool(source.get("auto_publish")) and not review_reasons and not missing
+                   and confidence["level"] == "high")
     event["status"] = "published" if can_publish else "review"
 
     if dry_run:
-        tag = "would publish" if can_publish else "would review: " + "; ".join(review_reasons or ["auto-publish off"])
+        why = review_reasons or confidence["reasons"] or ["auto-publish off"]
+        tag = "would publish" if can_publish else "would review: " + "; ".join(why)
         return ("published" if can_publish else "added"), f"[json-ld] '{event['title'][:45]}' -> {tag}"
 
     if data and poster_info:
@@ -305,13 +312,14 @@ def _process_structured(
             "organizer": mapped.get("organizer"),
             "review_reasons": review_reasons,
             "jsonld": node,
+            "confidence": confidence,
             "qr": qr["codes"],
             **({"vlm_fill": vlm_raw} if vlm_raw else {}),
         },
     )
     if can_publish:
         return "published", f"published (JSON-LD): {event['title'][:60]}"
-    why = "; ".join(review_reasons) if review_reasons else "auto-publish off"
+    why = "; ".join(review_reasons or confidence["reasons"] or ["auto-publish off"])
     return "added", f"review (JSON-LD, {why}): {event['title'][:60]}"
 
 
@@ -411,11 +419,17 @@ def _process_unstructured(
     if matches:
         review_reasons.append("possible duplicate of " + ", ".join(f"#{m['id']}" for m in matches[:3]))
 
+    raw = details.get("raw") if isinstance(details.get("raw"), dict) else {}
+    confidence = assess(event, precision=precision, duplicates=matches,
+                        needs_review=details.get("needs_review") or [], weekday=raw.get("weekday"),
+                        notes=review_reasons, now=now)
+    if confidence["level"] == "drop":
+        return "skipped", "; ".join(confidence["reasons"]), True
+
     if dry_run:
         return "added", f"[vlm] '{event['title'][:45]}' -> would review ({'; '.join(review_reasons)})", False
 
     event["image_url"] = store.upload_poster(data, poster_info)
-    raw = details.get("raw") if isinstance(details.get("raw"), dict) else {}
     store.create_event(
         event,
         source="web_scrape",
@@ -424,6 +438,7 @@ def _process_unstructured(
         extracted_data={
             **raw,
             "kind": "web_vlm",
+            "confidence": confidence,
             "qr": qr["codes"],
             "source_id": source["id"],
             "source_name": source["name"],

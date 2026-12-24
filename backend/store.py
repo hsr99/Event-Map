@@ -251,7 +251,7 @@ def _slim_extracted(data: Any) -> Any:
     """Keep only lightweight metadata needed by /admin (avoid shipping huge JSON-LD/caption blobs)."""
     if not isinstance(data, dict):
         return None
-    keep = {k: data[k] for k in ("_backend", "backend", "kind") if data.get(k)}
+    keep = {k: data[k] for k in ("_backend", "backend", "kind", "confidence") if data.get(k)}
     return keep or None
 
 

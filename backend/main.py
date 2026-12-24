@@ -27,6 +27,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel
 
 from backend import dedupe, store
+from backend.confidence import assess
 from backend.contacts import normalize_instagram, normalize_link, normalize_phone
 from backend.places import remember_venue
 from backend.extractor import extract_poster_details
@@ -467,6 +468,14 @@ async def submit_event(
         if match:
             raise HTTPException(status_code=409, detail=dedupe.duplicate_message(match))
         event["image_url"] = store.upload_poster(data, poster_info)
+
+    matches = dedupe.find_matches(event, poster_info.fingerprint if poster_info else None,
+                                  candidates if candidates is not None else store.dedupe_candidates())
+    extracted_raw = {
+        **(extracted_raw if isinstance(extracted_raw, dict) else {}),
+        "confidence": assess(event, precision=geo.get("precision") or "city", duplicates=matches,
+                             weekday=(extracted_raw or {}).get("weekday")),
+    }
 
     try:
         created = store.create_event(

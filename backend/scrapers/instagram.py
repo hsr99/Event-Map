@@ -24,6 +24,7 @@ import httpx
 
 from backend import dedupe, store
 from backend.caption_check import check_caption, rules_out
+from backend.confidence import assess
 from backend.contacts import normalize_instagram, normalize_link, normalize_phone
 from backend.extractor import extract_poster_details
 from backend.geocoder import choose_area
@@ -146,7 +147,9 @@ def new_posts(posts: List[Dict[str, Any]], seen_ids: set, cutoff: datetime) -> L
     return [p for p in latest if p["date"] >= cutoff and p["shortcode"] not in seen_ids and p["image_url"]]
 
 
-def _build_event_from_details(details: Dict[str, Any], save: bool = True) -> Tuple[Dict[str, Any], List[str]]:
+def _build_event_from_details(
+    details: Dict[str, Any], save: bool = True
+) -> Tuple[Dict[str, Any], List[str], str]:
     geo = pin_venue(details["venue"], details["area"], save=save)
     review = list(details["needs_review"])
     if geo["precision"] in ("city", "road"):
@@ -169,7 +172,7 @@ def _build_event_from_details(details: Dict[str, Any], save: bool = True) -> Tup
         "lat": geo["lat"],
         "lng": geo["lng"],
     }
-    return event, review
+    return event, review, geo["precision"]
 
 
 def handle_post(
@@ -233,11 +236,12 @@ def handle_post(
         say(f"skip, '{details['title'][:40]}' {reason}")
         return "skipped", reason
 
-    event, review = _build_event_from_details(details, save=not dry_run)
+    event, review, precision = _build_event_from_details(details, save=not dry_run)
     event["instagram"] = event["instagram"] or handle
     qr = apply_qr(event, data)
     review.extend(qr["flags"])
     if qr["pin"]:
+        precision = "qr"
         review = [r for r in review if r != "location"]  # the poster gave the exact pin
     # If the post has no registration link (e.g. "DM for details") or only a bare form,
     # point "Know more" directly to the Instagram post itself.
@@ -263,21 +267,28 @@ def handle_post(
     if caption_result["announces_event"] != "yes":
         review.append("caption didn't clearly announce an event")
 
-    confident = not review
+    raw = details.get("raw") if isinstance(details.get("raw"), dict) else {}
+    confidence = assess(event, precision=precision, duplicates=matches, needs_review=details["needs_review"],
+                        weekday=raw.get("weekday"), notes=review, now=now)
+    if confidence["level"] == "drop":
+        reason = "; ".join(confidence["reasons"])
+        say(f"skip, {reason}")
+        return "skipped", reason
+
+    confident = not review and confidence["level"] == "high"
     event["status"] = "published" if auto_publish and confident else "review"
     where = event["venue"][:30] or event["area"] or "?"
     summary = f"'{event['title'][:40]}' | {event['category']} | {event['date'][:16]} | {where}"
     verdict = (
         "published"
         if event["status"] == "published"
-        else ("review (confident)" if confident else "review: " + ", ".join(review))
+        else ("review (confident)" if confident else "review: " + ", ".join(review or confidence["reasons"]))
     )
     say(f"{summary} -> {verdict}")
     if dry_run:
         return "retry", f"[dry-run] {summary} -> {verdict}"
 
     event["image_url"] = store.upload_poster(data, info)
-    raw = details.get("raw") if isinstance(details.get("raw"), dict) else {}
     store.create_event(
         event,
         source="instagram_share",
@@ -289,6 +300,7 @@ def handle_post(
             "instagram_post": link,
             "instagram_caption": post["caption"][:2000],
             "qr": qr["codes"],
+            "confidence": confidence,
             "pipeline": {"caption_check": caption_result, "confident": confident, "review_reasons": review},
         },
     )
