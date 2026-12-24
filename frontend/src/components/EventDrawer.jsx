@@ -106,7 +106,7 @@ export default function EventDrawer({ event, onClose }) {
     ['Neighbourhood', event.area],
     ['Date', formatLongDate(event.date)],
     ['Timings', formatTimeRange(event.date, event.end_date)],
-    ['Admission', event.isFree ? 'Free entry' : event.price > 0 ? `${formatPrice(event)} per guest` : 'Paid'],
+    ['Admission', event.isFree ? 'Free entry' : event.price > 0 ? `${formatPrice(event)} per guest` : 'Check price'],
     ...(event.prize_pool ? [['Prize Pool', event.prize_pool]] : []),
   ];
 
@@ -224,7 +224,7 @@ export default function EventDrawer({ event, onClose }) {
 
         <div className="flex items-center justify-between gap-4 border-t border-line px-6 pt-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:gap-6 sm:px-10">
           <div>
-            <p className="text-xs italic text-muted">{event.isFree ? 'Admission' : 'Per guest'}</p>
+            <p className="text-xs italic text-muted">{!event.isFree && event.price > 0 ? 'Per guest' : 'Admission'}</p>
             <p className={`mt-1 font-display text-4xl leading-none ${priceTone}`}>{formatPrice(event)}</p>
           </div>
           {(action || knowMoreUrl) && (

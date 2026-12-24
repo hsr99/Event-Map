@@ -102,8 +102,10 @@ export function eventJsonLd(event) {
     },
     offers: {
       '@type': 'Offer',
-      price: event.isFree ? 0 : Number(event.price || 0),
-      priceCurrency: 'INR',
+      // An unknown price is left out, so search engines don't read it as ₹0.
+      ...(event.isFree || event.price > 0
+        ? { price: event.isFree ? 0 : Number(event.price), priceCurrency: 'INR' }
+        : {}),
       availability: 'https://schema.org/InStock',
       url: event.booking_link || url,
     },
@@ -117,7 +119,9 @@ export function eventJsonLd(event) {
 export function eventDescription(event, formatDate) {
   const when = formatDate(event.date);
   const where = [(event.venue || '').split(',')[0].trim(), event.area].filter(Boolean).join(', ');
-  const price = event.isFree ? 'Free' : `₹${Number(event.price || 0).toLocaleString('en-IN')}`;
+  const price = event.isFree
+    ? 'Free'
+    : event.price > 0 ? `₹${Number(event.price).toLocaleString('en-IN')}` : '';
   const lead = [when, where, price].filter(Boolean).join(' · ');
   const text = event.description ? `${lead}. ${event.description}` : `${lead}. On the Chennai event map.`;
   return text.length > 160 ? `${text.slice(0, 157).trimEnd()}…` : text;

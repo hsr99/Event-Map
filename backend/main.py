@@ -159,7 +159,7 @@ def from_extraction(details: Dict[str, Any]) -> Dict[str, Any]:
     for key in ("venue", "area", "description", "prize_pool"):
         if details.get(key):
             out[key] = details[key]
-    if raw.get("ticket_price"):
+    if details.get("price_known"):
         out["price"], out["is_free"] = details["price"], details["is_free"]
     for key, clean in (("booking_link", normalize_link), ("website_url", normalize_link),
                        ("contact_phone", normalize_phone), ("instagram", normalize_instagram)):
@@ -456,7 +456,7 @@ async def submit_event(
     elif "price" in found:
         event["price"], event["is_free"] = found["price"], found["is_free"]
     else:
-        event["price"], event["is_free"] = 0, True
+        event["price"], event["is_free"] = 0, False  # unknown, not free
 
     event["venue"], event["area"], geo = locate(event["venue"], event["area"])
     event["lat"], event["lng"] = geo.get("lat"), geo.get("lng")

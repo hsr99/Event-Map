@@ -220,7 +220,7 @@ def _process_structured(
         if details.get("backend") != "heuristic":
             vlm_raw = details.get("raw")
             raw_dict = vlm_raw if isinstance(vlm_raw, dict) else {}
-            if not price_known and raw_dict.get("ticket_price"):
+            if not price_known and details.get("price_known"):
                 price = details["price"]
                 is_free = details["isFree"]
                 price_known = True
@@ -677,7 +677,7 @@ def rescrape_event(
         cur_is_free = bool(event.get("is_free"))
         if cur_is_free or cur_price == 0:
             raw_vlm = (vlm_details.get("raw") or {}) if vlm_details else {}
-            if vlm_details and raw_vlm.get("ticket_price"):
+            if vlm_details and raw_vlm.get("ticket_price") and vlm_details.get("price_known", True):
                 new_price = vlm_details["price"]
                 new_free = bool(vlm_details["isFree"])
                 if new_price > 0 or (cur_is_free and not new_free):

@@ -104,7 +104,13 @@ def vlm_to_event(vlm: Dict[str, Any], filename: str = "") -> Dict[str, Any]:
     elif not _valid_time(vlm.get("time")):
         review.append("time")
 
-    price = parse_price(vlm.get("ticket_price"))
+    # "Free" needs evidence: no price, or text like "DM for price", is unknown.
+    price_text = str(vlm.get("ticket_price") or "").lower()
+    price_known = "free" in price_text or bool(re.search(r"\d", price_text))
+    price = parse_price(price_text)
+    is_free = price_known and price == 0
+    if not price_known:
+        review.append("price")
     title = (vlm.get("event_name") or "").strip() or _title_from_filename(filename)
     return {
         "title": title,
@@ -114,8 +120,9 @@ def vlm_to_event(vlm: Dict[str, Any], filename: str = "") -> Dict[str, Any]:
         "venue": (vlm.get("venue") or "").strip(),
         "area": (vlm.get("area") or "").strip(),
         "price": price,
-        "is_free": price == 0,
-        "isFree": price == 0,
+        "is_free": is_free,
+        "isFree": is_free,
+        "price_known": price_known,
         "prize_pool": (vlm.get("prize_pool") or "").strip()[:80],
         "booking_link": (vlm.get("booking_link") or "").strip(),
         "website_url": (vlm.get("website_url") or "").strip(),
@@ -153,8 +160,9 @@ def heuristic_event(filename: str = "") -> Dict[str, Any]:
         "venue": "",
         "area": "",
         "price": 0,
-        "is_free": True,
-        "isFree": True,
+        "is_free": False,
+        "isFree": False,
+        "price_known": False,
         "prize_pool": "",
         "booking_link": "",
         "website_url": "",

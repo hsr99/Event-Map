@@ -3,6 +3,7 @@ backend/geocoder.py - Resolves Chennai venue names and areas to exact GPS coordi
 
 Lookup order: a known venue (exact pin) -> a known locality (area centre) -> city centre.
 """
+import re
 from typing import Dict, Any, Optional
 
 # Venues with verified coordinates. Keys are lowercase substrings matched against
@@ -48,6 +49,11 @@ CHENNAI_LOCALITIES = {
 DEFAULT_CHENNAI = {"lat": 13.0400, "lng": 80.2500, "area": "Chennai"}
 
 
+def _mentions(text: str, name: str) -> bool:
+    """Whole words only: "ecr" matches "ECR Road" but not "Secretariat"."""
+    return re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text) is not None
+
+
 def resolve_venue_coordinates(venue: str, area: Optional[str] = None) -> Dict[str, Any]:
     """Resolves venue and area strings to lat/lng and a standardized area name.
 
@@ -58,12 +64,12 @@ def resolve_venue_coordinates(venue: str, area: Optional[str] = None) -> Dict[st
     given_area = area.strip() if area and area.strip() else None
 
     for key, v in KNOWN_VENUES.items():
-        if key in text:
+        if _mentions(text, key):
             return {"lat": v["lat"], "lng": v["lng"], "area": v["area"],
                     "venue": v["venue"], "precision": "venue"}
 
     for key, loc in CHENNAI_LOCALITIES.items():
-        if key in text:
+        if _mentions(text, key):
             return {"lat": loc["lat"], "lng": loc["lng"],
                     "area": given_area or loc["area"], "precision": "area"}
 

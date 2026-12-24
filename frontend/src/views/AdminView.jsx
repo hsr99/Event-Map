@@ -370,6 +370,11 @@ function EventEditor({ event, token, theme, open, onToggle, onChanged, onRemoved
             ) : (
               <span className="border border-teal-600/50 px-1.5 py-0.5 text-teal-700 dark:text-teal-400">Ready</span>
             )}
+            {!event.is_free && !Number(event.price) && (
+              <span className="border border-amber-600/50 px-1.5 py-0.5 text-amber-700 dark:text-amber-400">
+                Check price
+              </span>
+            )}
             {duplicates.length > 0 && (
               <span className="flex items-center gap-1 border border-rose-500/60 bg-rose-500/5 px-1.5 py-0.5 text-rose-700 dark:text-rose-300">
                 <Copy className="size-3" /> Possible duplicate
