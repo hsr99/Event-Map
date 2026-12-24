@@ -28,6 +28,7 @@ from backend.contacts import normalize_instagram, normalize_link, normalize_phon
 from backend.extractor import extract_poster_details
 from backend.geocoder import resolve_venue_coordinates
 from backend.posters import InvalidPoster, inspect_poster
+from backend.qr import apply_qr
 from backend.scrapers import in_chennai, is_over, is_too_far
 from backend.scrapers.jsonld import is_form_url, same_url
 
@@ -233,6 +234,10 @@ def handle_post(
 
     event, review = _build_event_from_details(details)
     event["instagram"] = event["instagram"] or handle
+    qr = apply_qr(event, data)
+    review.extend(qr["flags"])
+    if qr["pin"]:
+        review = [r for r in review if r != "location"]  # the poster gave the exact pin
     # If the post has no registration link (e.g. "DM for details") or only a bare form,
     # point "Know more" directly to the Instagram post itself.
     if not event.get("website_url") and (
@@ -282,6 +287,7 @@ def handle_post(
             "source_id": source_id,
             "instagram_post": link,
             "instagram_caption": post["caption"][:2000],
+            "qr": qr["codes"],
             "pipeline": {"caption_check": caption_result, "confident": confident, "review_reasons": review},
         },
     )

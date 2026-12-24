@@ -27,6 +27,7 @@ from backend.contacts import normalize_instagram, normalize_link, normalize_phon
 from backend.extractor import extract_poster_details
 from backend.geocoder import resolve_venue_coordinates
 from backend.posters import InvalidPoster, PosterInfo, inspect_poster
+from backend.qr import apply_qr
 from backend.scrapers import in_chennai, is_over, is_too_far
 from backend.scrapers.http import PoliteClient, RobotsDisallowed, SourceBlocked
 from backend.scrapers.jsonld import (
@@ -259,7 +260,10 @@ def _process_structured(
         "lng": lng,
     }
 
-    review_reasons: List[str] = list(flags)
+    qr = apply_qr(event, data)
+    if qr["pin"]:
+        precision = "qr"
+    review_reasons: List[str] = list(flags) + qr["flags"]
     if precision == "city":
         review_reasons.append("rough city-centre pin")
     if img_err:
@@ -299,6 +303,7 @@ def _process_structured(
             "organizer": mapped.get("organizer"),
             "review_reasons": review_reasons,
             "jsonld": node,
+            "qr": qr["codes"],
             **({"vlm_fill": vlm_raw} if vlm_raw else {}),
         },
     )
@@ -384,6 +389,10 @@ def _process_unstructured(
         "status": "review",  # Unstructured poster reads ALWAYS go to review
     }
 
+    qr = apply_qr(event, data)
+    if qr["pin"]:
+        precision = "qr"
+
     matches = store.find_duplicates(event, poster_info.fingerprint)
     block = dedupe.blocking_match(matches)
     if block:
@@ -392,6 +401,7 @@ def _process_unstructured(
     review_reasons = ["no structured data (VLM read)"]
     if details.get("needs_review"):
         review_reasons.extend(details["needs_review"])
+    review_reasons.extend(qr["flags"])
     if precision == "city":
         review_reasons.append("rough city-centre pin")
     if matches:
@@ -410,6 +420,7 @@ def _process_unstructured(
         extracted_data={
             **raw,
             "kind": "web_vlm",
+            "qr": qr["codes"],
             "source_id": source["id"],
             "source_name": source["name"],
             "page_url": page_url,

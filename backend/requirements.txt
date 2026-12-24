@@ -4,6 +4,7 @@ uvicorn[standard]
 python-multipart
 python-dotenv
 pillow
+zxing-cpp       # QR codes on posters
 supabase
 httpx
 beautifulsoup4
