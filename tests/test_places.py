@@ -29,6 +29,9 @@ class TestArea(unittest.TestCase):
 
 
 class TestPinVenue(unittest.TestCase):
+    def test_listing_site_name_stops_at_the_colon(self):
+        self.assertEqual(places._venue_name("ITC Grand Chola: Chennai, No 63, Anna Salai"), "ITC Grand Chola")
+
     def test_saved_pin_is_used_without_a_lookup(self):
         row = {"name": "VGP, Injambakkam", "area": "Injambakkam", "lat": 12.91, "lng": 80.25}
         with mock.patch.object(places.store, "list_saved_pins", return_value=[row]), \

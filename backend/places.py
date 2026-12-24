@@ -8,6 +8,7 @@ neighbourhood centre.
 from __future__ import annotations
 
 import math
+import re
 import time
 from typing import Any, Dict, Optional
 
@@ -26,11 +27,17 @@ _last_request = 0.0
 
 def _venue_name(venue: Optional[str]) -> Optional[str]:
     """The place's own name (first part of the address), if it is a real name."""
-    name = (venue or "").split(",")[0].strip()
+    # Listing sites write "ITC Grand Chola: Chennai, ..."; the name stops at the colon.
+    name = (venue or "").split(",")[0].split(":")[0].strip()
     if len(name) < 3 or road_name(name) or normalize(name) == "chennai":
         return None
     hood = find_neighbourhood(name)
     return None if hood and normalize(hood) == normalize(name) else name
+
+
+def _words(name: str) -> set:
+    """The words that identify a place, ignoring punctuation and filler."""
+    return set(re.findall(r"\w+", normalize(name))) - _GENERIC
 
 
 def _km(a_lat: float, a_lng: float, b_lat: float, b_lng: float) -> float:
@@ -43,7 +50,7 @@ def _saved_pin(venue: str, area: str) -> Optional[Dict[str, Any]]:
     if not wanted:
         return None
     for row in store.list_saved_pins():
-        if normalize(row["name"].split(",")[0]) != wanted:
+        if normalize(_venue_name(row["name"]) or "") != wanted:
             continue
         if hood and find_neighbourhood(row.get("area") or "") not in (None, hood):
             continue  # same name, another branch
@@ -54,7 +61,7 @@ def _saved_pin(venue: str, area: str) -> Optional[Dict[str, Any]]:
 def _search(venue: str, area: str) -> Optional[Dict[str, Any]]:
     global _last_request
     name = _venue_name(venue)
-    words = set(normalize(name or "").split()) - _GENERIC
+    words = _words(name or "")
     if not words:
         return None
     hood = find_neighbourhood(f"{venue}, {area}")
@@ -72,7 +79,7 @@ def _search(venue: str, area: str) -> Optional[Dict[str, Any]]:
     for hit in response.json():
         if hit.get("category") in ("highway", "boundary", "place"):
             continue  # a road or neighbourhood, not the venue
-        if not words <= set(normalize(hit.get("name") or "").replace(",", " ").split()):
+        if not words <= set(re.findall(r"\w+", normalize(hit.get("name") or ""))):
             continue
         lat, lng = float(hit["lat"]), float(hit["lon"])
         if not in_chennai(lat, lng) or (near and _km(near["lat"], near["lng"], lat, lng) > MAX_KM_FROM_AREA):
