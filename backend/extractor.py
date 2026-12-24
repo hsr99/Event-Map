@@ -107,6 +107,9 @@ def vlm_to_event(vlm: Dict[str, Any], filename: str = "") -> Dict[str, Any]:
     # "Free" needs evidence: no price, or text like "DM for price", is unknown.
     price_text = str(vlm.get("ticket_price") or "").lower()
     price_known = "free" in price_text or bool(re.search(r"\d", price_text))
+    # "Rs.500, free for women" isn't a free event, and we can't tell who pays what.
+    if "free" in price_text and re.search(r"[1-9]", price_text):
+        price_known, price_text = False, ""
     price = parse_price(price_text)
     is_free = price_known and price == 0
     if not price_known:

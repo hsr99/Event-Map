@@ -14,6 +14,7 @@ const STATUS_STYLE = {
 const OUTCOME_STYLE = {
   published: 'text-teal-700 dark:text-teal-400',
   added: 'text-yellow-700 dark:text-yellow-400',
+  retry: 'text-amber-700 dark:text-amber-400',
   skipped: 'text-muted',
   blocked: 'text-rose-700 dark:text-rose-300',
   failed: 'text-rose-700 dark:text-rose-300',

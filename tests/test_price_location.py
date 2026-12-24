@@ -15,6 +15,11 @@ class TestPrice(unittest.TestCase):
             self.assertFalse(ev["is_free"], text)
             self.assertIn("price", ev["needs_review"], text)
 
+    def test_free_for_some_is_not_free(self):
+        ev = vlm_to_event({"ticket_price": "Rs.500, free for women"})
+        self.assertFalse(ev["is_free"])
+        self.assertIn("price", ev["needs_review"])
+
     def test_stated_price(self):
         for text, price, free in (("Free", 0, True), ("Rs.0", 0, True), ("Rs.299", 299, False)):
             ev = vlm_to_event({"ticket_price": text})

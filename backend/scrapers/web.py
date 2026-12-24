@@ -26,7 +26,7 @@ from backend.classify import classify_event, summarize_description
 from backend.confidence import assess
 from backend.contacts import normalize_instagram, normalize_link, normalize_phone
 from backend.extractor import extract_poster_details
-from backend.geocoder import choose_area
+from backend.geocoder import choose_area, resolve_venue_coordinates
 from backend.places import pin_venue
 from backend.posters import InvalidPoster, PosterInfo, inspect_poster
 from backend.qr import apply_qr
@@ -223,7 +223,6 @@ def _process_structured(
         details = extract_poster_details(data, filename="web-poster.jpg", context=visible)
         if details.get("backend") != "heuristic":
             vlm_raw = details.get("raw")
-            raw_dict = vlm_raw if isinstance(vlm_raw, dict) else {}
             if not price_known and details.get("price_known"):
                 price = details["price"]
                 is_free = details["isFree"]

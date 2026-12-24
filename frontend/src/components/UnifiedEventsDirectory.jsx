@@ -179,9 +179,11 @@ export default function UnifiedEventsDirectory({ theme }) {
     return categoryEvents.filter((event) => matchesTime(event, range));
   }, [categoryEvents, landing]);
 
+  // The ?id= the page was opened with, until that event has been found.
+  const linkedId = useRef(new URLSearchParams(window.location.search).get('id'));
+
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const id = params.get('id');
+    const id = linkedId.current;
     if (id) {
       const event = eventsByDate.find((e) => e.id === parseInt(id, 10));
       if (event) {
@@ -198,7 +200,8 @@ export default function UnifiedEventsDirectory({ theme }) {
     const params = new URLSearchParams(window.location.search);
     const current = params.get('id');
     const wanted = selectedEvent ? String(selectedEvent.id) : null;
-    if (current === wanted) return;
+    if (wanted) linkedId.current = null;
+    if (current === wanted || linkedId.current) return;
     if (wanted) params.set('id', wanted);
     else params.delete('id');
     const search = params.toString();
