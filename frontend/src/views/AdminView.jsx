@@ -324,7 +324,16 @@ function EventEditor({ event, token, theme, open, onToggle, onChanged, onRemoved
   const missing = [...new Set((event.missing || []).map((f) => FIELD_LABELS[f] || f))];
   const sub = event.submission || {};
   const extractedBy = sub.extracted_data?._backend || sub.extracted_data?.backend;
-  const confidence = sub.extracted_data?.confidence; // as judged when the event was imported
+  const rawConfidence = sub.extracted_data?.confidence;
+  // Older poster submissions stored VLM per-field scores under `confidence` (without `level`/`reasons`/`notes`).
+  const confidence =
+    rawConfidence && typeof rawConfidence.level === 'string'
+      ? {
+          level: rawConfidence.level,
+          reasons: Array.isArray(rawConfidence.reasons) ? rawConfidence.reasons : [],
+          notes: Array.isArray(rawConfidence.notes) ? rawConfidence.notes : [],
+        }
+      : null;
   const precision = PRECISION_NOTES[event.location_precision];
   const hasPin = typeof event.lat === 'number' && typeof event.lng === 'number';
   const duplicates = event.duplicates || [];

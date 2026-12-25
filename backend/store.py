@@ -263,7 +263,12 @@ def _slim_extracted(data: Any) -> Any:
     """Keep only lightweight metadata needed by /admin (avoid shipping huge JSON-LD/caption blobs)."""
     if not isinstance(data, dict):
         return None
-    keep = {k: data[k] for k in ("_backend", "backend", "kind", "confidence") if data.get(k)}
+    keep = {k: data[k] for k in ("_backend", "backend", "kind") if data.get(k)}
+    conf = data.get("confidence")
+    # Distinguish the pipeline confidence assessment ({level, reasons, notes}) from
+    # legacy VLM per-field score dicts ({event_name: 0.95, ...}).
+    if isinstance(conf, dict) and isinstance(conf.get("level"), str):
+        keep["confidence"] = conf
     return keep or None
 
 
