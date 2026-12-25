@@ -22,7 +22,7 @@ from urllib.parse import urljoin, urlsplit
 from bs4 import BeautifulSoup
 
 from backend import dedupe, store
-from backend.classify import classify_event, summarize_description
+from backend.classify import classify_event, format_full_description, normalize_schedule, summarize_description
 from backend.contacts import normalize_instagram, normalize_link, normalize_phone
 from backend.extractor import extract_poster_details
 from backend.geocoder import resolve_venue_coordinates
@@ -33,12 +33,15 @@ from backend.scrapers.jsonld import (
     extract_jsonld_events,
     extract_jsonld_links,
     find_event_links as _find_event_links,
+    find_same_site_ticket_redirect as _find_same_site_ticket_redirect,
     infer_prize_pool as _infer_prize_pool,
     is_form_url as _is_form_url,
     jsonld_to_event,
     same_site as _same_site,
     same_url as _same_url,
 )
+from backend.scrapers.chennaievent import extract_chennaievent_listings
+from backend.scrapers.karnatikbuzz import KNOWN_SABHA_WEBSITES, extract_karnatikbuzz_festivals
 
 MAX_LINKS_PER_SOURCE = 40
 DEFAULT_AI_BUDGET = 30
@@ -145,6 +148,121 @@ def _infer_price_from_text(text: str) -> Tuple[Optional[int], Optional[bool]]:
     return None, None
 
 
+def _resolve_event_links(
+    soup: Optional[BeautifulSoup],
+    page_url: str,
+    node: Dict[str, Any],
+    *,
+    page_html: str = "",
+    client: Optional[PoliteClient] = None,
+    dry_run: bool = False,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Find (booking_link, website_url), unwrapping same-site ticket redirects (e.g. AllEvents -> District/BMS)."""
+    booking_link, website_url = _find_event_links(soup, page_url, node, page_html=page_html)
+    if not booking_link and client is not None and not dry_run:
+        redirect_url = _find_same_site_ticket_redirect(soup, page_url, node)
+        if redirect_url:
+            unwrapped = client.resolve_external_redirect(redirect_url)
+            if unwrapped:
+                booking_link = unwrapped
+                if _is_form_url(booking_link) and not website_url:
+                    fallback = normalize_link(page_url)
+                    if fallback and not _is_form_url(fallback):
+                        website_url = fallback
+    if _same_url(website_url, booking_link):
+        website_url = None
+    return booking_link, website_url
+
+
+_TRUSTED_TICKET_HOSTS = (
+    "mdnd.in",
+    "bookmyshow.com",
+    "district.in",
+    "ticketnew.com",
+    "townscript.com",
+    "insider.in",
+    "konfhub.com",
+)
+_SABHA_TICKET_TEXT = re.compile(
+    r"\b(book\s*tickets?|buy\s*tickets?|season\s*tickets?|season\s*pass|online\s*tickets?|tickets?|register)\b",
+    re.IGNORECASE,
+)
+_BANNER_HINTS = ("season", "margazhi", "festival", "concert", "utsav", "mela", "banner", "poster", "slide", "hero")
+_LOGO_HINTS = ("logo", "icon", "favicon", "avatar", "sprite", "whatsapp", "facebook", "twitter", "instagram", "youtube")
+
+
+def _extract_sabha_banner_and_ticket(
+    soup: BeautifulSoup,
+    base_url: str,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Find an official festival poster/banner image and credible ticket link on a Sabha's website."""
+    # 1. Poster: og:image / twitter:image first, then first likely festival banner <img>
+    image_url = _page_og_image(soup, base_url)
+    if not image_url:
+        best_candidate: Optional[str] = None
+        for img in soup.find_all("img", src=True):
+            src = (img.get("src") or "").strip()
+            if not src or src.startswith("data:") or src.lower().endswith((".svg", ".ico")):
+                continue
+            alt = (img.get("alt") or "").lower()
+            low_src = src.lower()
+            if any(bad in low_src or bad in alt for bad in _LOGO_HINTS):
+                continue
+            full = urljoin(base_url, src)
+            if not full.startswith(("http://", "https://")):
+                continue
+            if any(good in low_src or good in alt for good in _BANNER_HINTS):
+                image_url = full
+                break
+            if best_candidate is None:
+                best_candidate = full
+        if not image_url:
+            image_url = best_candidate
+
+    # 2. Booking link: prefer verified ticketing portals (MDnD / BookMyShow / District / etc.),
+    #    else an explicit ticket/season-pass link on the Sabha's own site.
+    ticket_link: Optional[str] = None
+    fallback_ticket: Optional[str] = None
+    for a in soup.find_all("a", href=True):
+        href = a["href"].strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+            continue
+        full = normalize_link(urljoin(base_url, href))
+        if not full:
+            continue
+        host = urlsplit(full.lower()).netloc.removeprefix("www.")
+        if any(host == h or host.endswith("." + h) for h in _TRUSTED_TICKET_HOSTS):
+            ticket_link = full
+            break
+        label = " ".join(filter(None, [a.get_text(" ", strip=True), a.get("title") or "", a.get("aria-label") or ""]))
+        if _SABHA_TICKET_TEXT.search(label) and not _same_url(full, base_url) and fallback_ticket is None:
+            fallback_ticket = full
+
+    return image_url, ticket_link or fallback_ticket
+
+
+def _enrich_from_sabha_site(
+    client: PoliteClient,
+    official_url: Optional[str],
+    cache: Optional[Dict[str, Tuple[Optional[str], Optional[str]]]] = None,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Politely fetch a Sabha's official website once to discover its poster and booking link."""
+    if not official_url:
+        return None, None
+    if cache is not None and official_url in cache:
+        return cache[official_url]
+    result: Tuple[Optional[str], Optional[str]] = (None, None)
+    try:
+        resp = client.get(official_url, check_robots=True)
+        soup = BeautifulSoup(resp.text, "html.parser")
+        result = _extract_sabha_banner_and_ticket(soup, str(resp.url))
+    except Exception:
+        result = (None, None)
+    if cache is not None:
+        cache[official_url] = result
+    return result
+
+
 def _process_structured(
     node: Dict[str, Any],
     page_url: str,
@@ -184,7 +302,11 @@ def _process_structured(
 
     category = classify_event(mapped["title"], mapped["description"])
     description = summarize_description(mapped["title"], mapped["description"])
-    ext_booking, website_url = _find_event_links(soup, page_url, node)
+    full_description = format_full_description(mapped["title"], mapped["description"], description)
+    schedule = None
+    ext_booking, website_url = _resolve_event_links(
+        soup, page_url, node, page_html=page_html, client=client, dry_run=dry_run
+    )
     booking_link = ext_booking or mapped["booking_link"]
     if _same_url(website_url, booking_link):
         website_url = None
@@ -233,6 +355,10 @@ def _process_structured(
                     venue, area, lat, lng, precision = v2, a2, lat2, lng2, prec2
             if not prize_pool and details.get("prize_pool"):
                 prize_pool = details["prize_pool"]
+            if not full_description and details.get("full_description"):
+                full_description = details["full_description"]
+            if not schedule and details.get("schedule"):
+                schedule = normalize_schedule(details.get("schedule"))
             vlm_site = normalize_link(details.get("website_url"))
             if vlm_site and not _is_form_url(vlm_site) and not _same_url(vlm_site, booking_link):
                 if not website_url or _same_site(website_url, page_url):
@@ -251,6 +377,8 @@ def _process_structured(
         "is_free": is_free,
         "prize_pool": prize_pool,
         "description": description,
+        "full_description": full_description,
+        "schedule": schedule,
         "booking_link": booking_link,
         "website_url": website_url,
         "contact_phone": contact_phone,
@@ -352,8 +480,10 @@ def _process_unstructured(
     if not in_chennai(lat, lng):
         return "skipped", "outside Chennai", True
 
-    ext_booking, ext_website = _find_event_links(soup, page_url, {})
-    booking_link = normalize_link(details.get("booking_link")) or ext_booking or page_url
+    ext_booking, ext_website = _resolve_event_links(
+        soup, page_url, {}, page_html=html, client=client, dry_run=dry_run
+    )
+    booking_link = normalize_link(details.get("booking_link")) or ext_booking or normalize_link(page_url) or page_url
     website_url = normalize_link(details.get("website_url")) or ext_website
     if booking_link and _is_form_url(booking_link) and not website_url:
         fallback = normalize_link(page_url)
@@ -363,6 +493,12 @@ def _process_unstructured(
         website_url = None
 
     prize_pool = (details.get("prize_pool") or "").strip()[:80] or _infer_prize_pool(context_text)
+    description = summarize_description(details["title"], details["description"])
+    full_description = (
+        details.get("full_description")
+        or format_full_description(details["title"], details["description"], description)
+    )
+    schedule = normalize_schedule(details.get("schedule"))
 
     event: Dict[str, Any] = {
         "title": details["title"][:200],
@@ -374,7 +510,9 @@ def _process_unstructured(
         "price": details["price"],
         "is_free": details["isFree"],
         "prize_pool": prize_pool,
-        "description": details["description"],
+        "description": description,
+        "full_description": full_description,
+        "schedule": schedule,
         "booking_link": booking_link,
         "website_url": website_url,
         "contact_phone": normalize_phone(details.get("contact_phone")),
@@ -451,6 +589,205 @@ def run_web_source(
 
         listing_html = resp.text
         final_listing_url = str(resp.url)
+
+        # Dedicated zero-AI parser for KarnatikBuzz (Chennai Music Season multi-artist Sabha schedules)
+        if "karnatikbuzz.com" in urlsplit(final_listing_url).netloc.lower():
+            kb_festivals = extract_karnatikbuzz_festivals(listing_html, final_listing_url, now=now)
+            sabha_site_cache: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
+            for fest in kb_festivals:
+                counts["found"] += 1
+                item_url = fest["source_url"]
+                existing_sub = store.find_submission_by_source_url(item_url)
+                if existing_sub and existing_sub.get("event_id"):
+                    # Keep existing festival's schedule & end_date fresh without duplicating
+                    if not dry_run:
+                        store.update_event(
+                            existing_sub["event_id"],
+                            {
+                                "date": fest["date"],
+                                "end_date": fest["end_date"],
+                                "is_free": fest["is_free"],
+                                "description": fest["description"],
+                                "full_description": fest["full_description"],
+                                "schedule": fest["schedule"],
+                                **({"website_url": fest["website_url"]} if fest.get("official_site") else {}),
+                            },
+                        )
+                    counts["skipped"] += 1
+                    log.append({
+                        "url": item_url,
+                        "outcome": "skipped",
+                        "reason": f"updated schedule ({len(fest['schedule'])} sessions) on #{existing_sub['event_id']}",
+                    })
+                    continue
+
+                venue, area, lat, lng, precision = _locate_event(fest["venue"], fest["area"], None, None)
+                if not in_chennai(lat, lng):
+                    counts["skipped"] += 1
+                    log.append({"url": item_url, "outcome": "skipped", "reason": "outside Chennai"})
+                    continue
+
+                sabha_img_url, sabha_ticket_url = (None, None)
+                if not dry_run and fest.get("official_site"):
+                    sabha_img_url, sabha_ticket_url = _enrich_from_sabha_site(
+                        client, fest["official_site"], sabha_site_cache
+                    )
+
+                event_row: Dict[str, Any] = {
+                    "title": fest["title"],
+                    "category": fest["category"],
+                    "venue": venue,
+                    "area": area,
+                    "date": fest["date"],
+                    "end_date": fest["end_date"],
+                    "price": 0,
+                    "is_free": fest["is_free"],
+                    "description": fest["description"],
+                    "full_description": fest["full_description"],
+                    "schedule": fest["schedule"],
+                    "booking_link": sabha_ticket_url,
+                    "website_url": None if _same_url(fest["website_url"], sabha_ticket_url) else fest["website_url"],
+                    "lat": lat,
+                    "lng": lng,
+                }
+                review_reasons: List[str] = []
+                if precision == "city":
+                    review_reasons.append("rough city-centre pin")
+                missing = store.missing_to_publish(event_row)
+                if missing:
+                    review_reasons.append("missing " + ", ".join(missing))
+                can_publish = bool(source.get("auto_publish")) and not review_reasons and not missing
+                event_row["status"] = "published" if can_publish else "review"
+
+                if dry_run:
+                    outcome = "published" if can_publish else "added"
+                    counts[outcome] += 1
+                    log.append({
+                        "url": item_url,
+                        "outcome": outcome,
+                        "reason": f"[karnatikbuzz] '{event_row['title'][:45]}' ({len(fest['schedule'])} sessions, {area})",
+                    })
+                    continue
+
+                poster_info = None
+                if sabha_img_url:
+                    data, p_info, _ = _download_poster(client, sabha_img_url)
+                    if data and p_info:
+                        event_row["image_url"] = store.upload_poster(data, p_info)
+                        if not store.find_submission_by_hash(p_info.sha256):
+                            poster_info = p_info
+
+                store.create_event(
+                    event_row,
+                    source="web_scrape",
+                    source_url=item_url,
+                    poster=poster_info,
+                    extracted_data={
+                        "kind": "karnatikbuzz",
+                        "source_id": source["id"],
+                        "source_name": source["name"],
+                        "sabha": fest["sabha"],
+                        "festival": fest["festival"],
+                        "session_count": len(fest["schedule"]),
+                    },
+                )
+                outcome = "published" if can_publish else "added"
+                counts[outcome] += 1
+                log.append({
+                    "url": item_url,
+                    "outcome": outcome,
+                    "reason": f"{outcome} (KarnatikBuzz, {len(fest['schedule'])} sessions): {event_row['title'][:55]}",
+                })
+            return {"status": "done", **counts, "log": log, "error": None}
+
+        # Dedicated zero-AI parser for chennaievent.com (year-round Chennai Carnatic calendar)
+        if "chennaievent.com" in urlsplit(final_listing_url).netloc.lower():
+            ce_items = extract_chennaievent_listings(listing_html, final_listing_url, now=now)
+            for item in ce_items:
+                counts["found"] += 1
+                item_url = item["source_url"]
+                if store.find_submission_by_source_url(item_url) or store.is_url_seen(item_url, SEEN_DAYS):
+                    counts["skipped"] += 1
+                    log.append({"url": item_url, "outcome": "skipped", "reason": "already seen"})
+                    continue
+
+                venue, area, lat, lng, precision = _locate_event(item["venue"], item["area"], None, None)
+                if not in_chennai(lat, lng):
+                    counts["skipped"] += 1
+                    log.append({"url": item_url, "outcome": "skipped", "reason": "outside Chennai"})
+                    continue
+
+                event_row = {
+                    "title": item["title"],
+                    "category": item["category"],
+                    "venue": venue,
+                    "area": area,
+                    "date": item["date"],
+                    "end_date": item["end_date"],
+                    "price": 0,
+                    "is_free": item["is_free"],
+                    "description": item["description"],
+                    "full_description": item["full_description"],
+                    "schedule": item["schedule"],
+                    "booking_link": None,
+                    "website_url": item["website_url"],
+                    "lat": lat,
+                    "lng": lng,
+                }
+                matches = store.find_duplicates(event_row, None)
+                block = dedupe.blocking_match(matches)
+                if block:
+                    counts["skipped"] += 1
+                    log.append({"url": item_url, "outcome": "skipped", "reason": f"already on the map as #{block['id']}"})
+                    continue
+
+                review_reasons = []
+                if precision == "city":
+                    review_reasons.append("rough city-centre pin")
+                missing = store.missing_to_publish(event_row)
+                if missing:
+                    review_reasons.append("missing " + ", ".join(missing))
+                can_publish = bool(source.get("auto_publish")) and not review_reasons and not missing
+                event_row["status"] = "published" if can_publish else "review"
+
+                if dry_run:
+                    outcome = "published" if can_publish else "added"
+                    counts[outcome] += 1
+                    sess = f" ({len(item['schedule'])} sessions)" if item.get("schedule") else ""
+                    log.append({
+                        "url": item_url,
+                        "outcome": outcome,
+                        "reason": f"[chennaievent] '{event_row['title'][:45]}'{sess} ({area})",
+                    })
+                    continue
+
+                data, poster_info, _ = _download_poster(client, item.get("image_url"))
+                if data and poster_info and not store.find_submission_by_hash(poster_info.sha256):
+                    event_row["image_url"] = store.upload_poster(data, poster_info)
+                else:
+                    poster_info = None
+
+                store.create_event(
+                    event_row,
+                    source="web_scrape",
+                    source_url=item_url,
+                    poster=poster_info,
+                    extracted_data={
+                        "kind": "chennaievent",
+                        "source_id": source["id"],
+                        "source_name": source["name"],
+                    },
+                )
+                store.mark_url_seen(item_url, source["id"], "published" if can_publish else "added", event_row["title"][:100])
+                outcome = "published" if can_publish else "added"
+                counts[outcome] += 1
+                log.append({
+                    "url": item_url,
+                    "outcome": outcome,
+                    "reason": f"{outcome} (ChennaiEvent): {event_row['title'][:60]}",
+                })
+            return {"status": "done", **counts, "log": log, "error": None}
+
         links = _collect_event_links(listing_html, final_listing_url, source.get("link_pattern"))
 
         # Single-page / inline JSON-LD listing fallback when no sub-links exist.
@@ -555,6 +892,7 @@ def rescrape_event(
     *,
     client: Optional[PoliteClient] = None,
     dry_run: bool = False,
+    use_vlm: bool = True,
 ) -> Tuple[Dict[str, Any], List[str]]:
     """Re-fetch an existing event's source page and/or re-read its poster to enrich details.
 
@@ -590,7 +928,24 @@ def rescrape_event(
 
     try:
         # 1. Re-fetch web page (if any)
-        if page_url:
+        sabha_banner_url: Optional[str] = None
+        if source_url and "karnatikbuzz.com" in source_url.lower():
+            # Match known official Sabha website from source_url slug or website_url
+            m_sabha = re.search(r"#festival-([a-z0-9-]+?)-", source_url.lower())
+            sabha_site = None
+            if m_sabha:
+                for code, site in KNOWN_SABHA_WEBSITES.items():
+                    if source_url.lower().split("#festival-", 1)[1].startswith(code + "-"):
+                        sabha_site = site
+                        break
+            if not sabha_site and event.get("website_url") and "karnatikbuzz.com" not in (event.get("website_url") or "").lower():
+                sabha_site = normalize_link(event.get("website_url"))
+            if sabha_site:
+                sabha_banner_url, sabha_ticket = _enrich_from_sabha_site(client, sabha_site)
+                ext_website = sabha_site
+                if sabha_ticket:
+                    ext_booking = sabha_ticket
+        elif page_url:
             try:
                 resp = client.get(page_url, check_robots=True)
                 page_html = resp.text
@@ -601,7 +956,9 @@ def rescrape_event(
                 node = nodes[0] if nodes else {}
                 if node:
                     mapped_node = jsonld_to_event(node, final_page_url)
-                ext_booking, ext_website = _find_event_links(soup, final_page_url, node)
+                ext_booking, ext_website = _resolve_event_links(
+                    soup, final_page_url, node, page_html=page_html, client=client, dry_run=False
+                )
                 page_prize = _infer_prize_pool(visible) or (
                     _infer_prize_pool(mapped_node.get("description") or "") if mapped_node else None
                 )
@@ -610,10 +967,17 @@ def rescrape_event(
                 # Page might be 404/blocked; still proceed to poster VLM read below.
                 pass
 
-        # 2. Re-read poster image with VLM (if poster exists)
+        # If a Sabha official banner was found and the event has no poster yet, download & upload it
+        if sabha_banner_url and not event.get("image_url") and not dry_run:
+            b_data, b_info, _ = _download_poster(client, sabha_banner_url)
+            if b_data and b_info:
+                uploaded_banner = store.upload_poster(b_data, b_info)
+                event = {**event, "_sabha_image_url": uploaded_banner}
+
+        # 2. Re-read poster image with VLM (if poster exists and VLM enabled)
         vlm_details: Optional[Dict[str, Any]] = None
         image_url = normalize_link(event.get("image_url"))
-        if image_url:
+        if use_vlm and image_url:
             data, poster_info, _ = _download_poster(client, image_url)
             if data and poster_info:
                 details = extract_poster_details(data, filename="rescrape-poster.jpg", context=visible)
@@ -621,9 +985,19 @@ def rescrape_event(
                     vlm_details = details
 
         patch: Dict[str, Any] = {}
-        cur_booking = normalize_link(event.get("booking_link"))
-        cur_website = normalize_link(event.get("website_url"))
+        if event.get("_sabha_image_url") and not event.get("image_url"):
+            patch["image_url"] = event["_sabha_image_url"]
+        raw_cur_booking = (event.get("booking_link") or "").strip()
+        raw_cur_website = (event.get("website_url") or "").strip()
+        cur_booking = normalize_link(raw_cur_booking)
+        cur_website = normalize_link(raw_cur_website)
         effective_booking = cur_booking
+
+        # Strip tracking params (?ref=, ?utm_=) on existing links even if no new link is found
+        if cur_booking and cur_booking != raw_cur_booking:
+            patch["booking_link"] = cur_booking
+        if cur_website and cur_website != raw_cur_website:
+            patch["website_url"] = cur_website
 
         # Booking link: fill if missing, or upgrade off an aggregator page URL
         vlm_booking = normalize_link(vlm_details.get("booking_link")) if vlm_details else None
@@ -723,13 +1097,36 @@ def rescrape_event(
                 if prec2 != "city" and in_chennai(lat2, lng2):
                     patch.update(venue=v2, area=a2, lat=lat2, lng=lng2)
 
-        # Description: fill if empty
-        if not (event.get("description") or "").strip():
-            raw_desc = (vlm_details.get("description") if vlm_details else None) or (
-                mapped_node.get("description") if mapped_node else None
+        # Description: fill if empty, or polish if previously truncated/shouting
+        cur_desc = (event.get("description") or "").strip()
+        raw_desc = (mapped_node.get("description") if mapped_node else None) or (
+            vlm_details.get("description") if vlm_details else None
+        )
+        effective_desc = cur_desc
+        if not cur_desc and raw_desc:
+            effective_desc = summarize_description(event.get("title") or "", raw_desc)
+            patch["description"] = effective_desc
+        elif cur_desc and (cur_desc.endswith("...") or len(cur_desc) > 260 or re.search(r"[A-Z]{8,}", cur_desc)):
+            polished = summarize_description(event.get("title") or "", raw_desc or cur_desc)
+            if polished and polished != cur_desc:
+                effective_desc = polished
+                patch["description"] = polished
+
+        # Extended details ('Read more'): fill if empty
+        if not (event.get("full_description") or "").strip():
+            ext_full = (vlm_details.get("full_description") if vlm_details else None) or (
+                format_full_description(event.get("title") or "", mapped_node.get("description") or "", effective_desc)
+                if mapped_node
+                else None
             )
-            if raw_desc:
-                patch["description"] = summarize_description(event.get("title") or "", raw_desc)
+            if ext_full:
+                patch["full_description"] = ext_full
+
+        # Multi-artist schedule: fill if empty and VLM found one
+        if not event.get("schedule") and vlm_details and vlm_details.get("schedule"):
+            sched = normalize_schedule(vlm_details.get("schedule"))
+            if sched:
+                patch["schedule"] = sched
 
         # Drop no-op fields
         patch = {k: v for k, v in patch.items() if event.get(k) != v}
