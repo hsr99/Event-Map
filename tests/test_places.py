@@ -58,6 +58,7 @@ class TestPinVenue(unittest.TestCase):
     def test_failed_lookup_falls_back_to_the_neighbourhood(self):
         with mock.patch.object(places.store, "list_saved_pins", return_value=[]), \
              mock.patch.object(places.httpx, "get", side_effect=OSError), \
+             mock.patch.object(places.overture, "find_places", return_value=[]), \
              mock.patch.object(places.time, "sleep"):
             self.assertEqual(places.pin_venue(VGP)["precision"], "area")
 

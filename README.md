@@ -124,3 +124,7 @@ python tools/review_events.py approve 12 15      # publish
 python tools/review_events.py hide 13            # reject / take down
 python tools/export_snapshot.py                  # refresh the bundled fallback from Supabase
 ```
+
+## Data credits
+
+Venue lookups use place data from [Overture Maps Foundation](https://overturemaps.org) and [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.

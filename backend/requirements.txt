@@ -5,6 +5,7 @@ python-multipart
 python-dotenv
 pillow
 zxing-cpp       # QR codes on posters
+rapidfuzz       # venue name matching
 supabase
 httpx
 beautifulsoup4

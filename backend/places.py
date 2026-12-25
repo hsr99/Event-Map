@@ -2,8 +2,8 @@
 backend/places.py - Put a venue on the map as exactly as we can.
 
 Order: a venue on the built-in list -> a venue we've saved before -> an
-OpenStreetMap lookup (saved, so each place is looked up once) -> the
-neighbourhood centre.
+OpenStreetMap lookup -> the local Overture Maps file (lookups are saved, so each
+place is searched once) -> the neighbourhood centre.
 """
 from __future__ import annotations
 
@@ -14,13 +14,14 @@ from typing import Any, Dict, Optional
 
 import httpx
 
-from backend import store
+from backend import overture, store
 from backend.geocoder import find_neighbourhood, normalize, resolve_venue_coordinates, road_name
 from backend.scrapers import in_chennai
 from backend.scrapers.http import build_user_agent
 
 SEARCH_URL = "https://nominatim.openstreetmap.org/search"
 MAX_KM_FROM_AREA = 4.0  # further than this from the named neighbourhood is another branch
+SAME_SPOT_KM = 0.5
 _GENERIC = {"the", "hall", "auditorium", "chennai", "cafe", "studio", "club", "centre", "center", "and", "of"}
 _last_request = 0.0
 
@@ -88,6 +89,20 @@ def _search(venue: str, area: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _search_overture(venue: str, area: str) -> Optional[Dict[str, Any]]:
+    name = _venue_name(venue)
+    if not name:
+        return None
+    hood = find_neighbourhood(f"{venue}, {area}")
+    near = resolve_venue_coordinates("", hood) if hood else None
+    spots = [(lat, lng) for _, lat, lng in overture.find_places(name)
+             if in_chennai(lat, lng) and not (near and _km(near["lat"], near["lng"], lat, lng) > MAX_KM_FROM_AREA)]
+    # Two branches in different places: we can't tell which, so don't guess.
+    if not spots or any(_km(*spots[0], *other) > SAME_SPOT_KM for other in spots[1:]):
+        return None
+    return {"lat": spots[0][0], "lng": spots[0][1], "area": hood}
+
+
 def remember_venue(venue: Optional[str], area: Optional[str], lat: float, lng: float,
                    *, verified: bool = False) -> None:
     name, area = _venue_name(venue), (area or "").strip()
@@ -112,11 +127,14 @@ def pin_venue(venue: str, area: str = "", *, lookup: bool = True, save: bool = T
                     "precision": "saved"}
     except Exception as exc:
         print(f"[places] Saved venues unavailable: {type(exc).__name__}")
-    try:
-        hit = _search(venue, area or "")
-    except Exception as exc:
-        print(f"[places] Map lookup failed: {type(exc).__name__}")
-        return geo
+    hit = None
+    for search in (_search, _search_overture):
+        try:
+            hit = search(venue, area or "")
+        except Exception as exc:
+            print(f"[places] Map lookup failed: {type(exc).__name__}")
+        if hit:
+            break
     if not hit:
         return geo
     found = {**geo, "lat": hit["lat"], "lng": hit["lng"], "area": hit["area"] or geo["area"],
