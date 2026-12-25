@@ -3,11 +3,12 @@ backend/scrapers/jsonld.py - Extract schema.org Event data and links from HTML p
 """
 from __future__ import annotations
 
+import html as html_lib
 import json
 import re
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
@@ -262,11 +263,38 @@ def jsonld_to_event(node: Dict[str, Any], page_url: str) -> Dict[str, Any]:
 
 
 _BOOKING_TEXT = re.compile(
-    r"\b(register|book\s*now|book\s*tickets?|buy\s*tickets?|get\s*tickets?|apply\s*now|rsvp|registration\s*link)\b",
+    r"\b(register|book\s*now|book\s*tickets?|buy\s*tickets?|find\s*tickets?|get\s*tickets?|tickets?\s*now|apply\s*now|rsvp|registration\s*link)\b",
     re.IGNORECASE,
 )
 _WEBSITE_TEXT = re.compile(
     r"\b(official\s*website|event\s*website|visit\s*website|college\s*website|website|know\s*more|more\s*info|event\s*page)\b",
+    re.IGNORECASE,
+)
+_REDIRECT_QUERY_KEYS = frozenset({"url", "u", "redirect", "redirect_url", "target", "dest", "destination", "to", "link", "ticket_url"})
+_REDIRECT_PATH_HINTS = ("/go.php", "/book.php", "/manage/tickets", "/tickets/", "/ticket/", "/redirect", "/goto", "/out/", "/r/")
+_LINK_ATTRS = ("data-ehref", "data-url", "data-href", "data-ticket-url", "data-redirect", "href")
+_INLINE_TICKET_URL_RE = re.compile(
+    r"""["'](?:ticket_?url|ticketRedirectUrl|external_?ticket_?url|buy_?ticket_?url|booking_?url|original_?url|redirect_?url)["']\s*:\s*["'](https?:\\?/\\?/[^"'\\]+(?:\\.[^"'\\]*)*)["']""",
+    re.IGNORECASE,
+)
+_INLINE_WEBSITE_URL_RE = re.compile(
+    r"""["'](?:website_?url|official_?website|event_?website|organizer_?url)["']\s*:\s*["'](https?:\\?/\\?/[^"'\\]+(?:\\.[^"'\\]*)*)["']""",
+    re.IGNORECASE,
+)
+_META_REFRESH_RE = re.compile(
+    r"""<meta[^>]+http-equiv=["']?refresh["']?[^>]+content=["'][^"']*url\s*=\s*([^"'\s>]+)""",
+    re.IGNORECASE,
+)
+_REDIRECTING_URL_RE = re.compile(
+    r"""redirecting_url\s*=\s*(?:new\s+URL\s*\(\s*)?["'](https?:\\?/\\?/[^"']+)["']""",
+    re.IGNORECASE,
+)
+_JS_REDIRECT_RE = re.compile(
+    r"""(?:window\.)?location(?:\.href\s*=|\.(?:replace|assign)\s*\()\s*["'](https?:\\?/\\?/[^"']+)["']""",
+    re.IGNORECASE,
+)
+_DATA_SOURCE_RE = re.compile(
+    r"""data-(?:source|redirect|target|destination)\s*=\s*["'](https?:\\?/\\?/[^"']+)["']""",
     re.IGNORECASE,
 )
 _FORM_HOST_HINTS = (
@@ -283,6 +311,8 @@ _SHARE_HOSTS = (
     "facebook.com", "fb.com", "twitter.com", "x.com", "linkedin.com",
     "wa.me", "api.whatsapp.com", "whatsapp.com", "t.me", "telegram.me",
     "pinterest.com", "reddit.com", "mailto:", "play.google.com", "apps.apple.com",
+    "stay22.com", "doubleclick.net", "googlesyndication.com",
+    "googleadservices.com", "googletagmanager.com",
 )
 
 _PRIZE_AFTER = re.compile(
@@ -333,13 +363,97 @@ def _is_share_or_social_junk(url: str) -> bool:
     return any(tok in low for tok in ("/sharer", "/intent/", "share?url=", "whatsapp.com/send"))
 
 
+def _unwrap_embedded_param(url: str, page_url: str) -> Optional[str]:
+    """If an aggregator link carries ?url=https%3A%2F%2F... pointing off-site, unwrap it."""
+    parts = urlsplit(url)
+    if not parts.query:
+        return None
+    for k, v in parse_qsl(parts.query):
+        if k.lower() in _REDIRECT_QUERY_KEYS and v:
+            decoded = unquote(v).strip()
+            candidate = normalize_link(decoded)
+            if candidate and not same_site(candidate, page_url) and not _is_share_or_social_junk(candidate):
+                return candidate
+    return None
+
+
+def extract_html_redirect_target(html: str, base_url: str) -> Optional[str]:
+    """Extract off-site redirect destination from exit-page scripts, data-source links, or meta-refresh."""
+    if not html:
+        return None
+    for rx in (_REDIRECTING_URL_RE, _DATA_SOURCE_RE, _META_REFRESH_RE, _JS_REDIRECT_RE):
+        for m in rx.finditer(html):
+            raw = html_lib.unescape(m.group(1).replace(r"\/", "/").strip().strip("'\""))
+            candidate = normalize_link(urljoin(base_url, raw))
+            if candidate and not same_site(candidate, base_url) and not _is_share_or_social_junk(candidate):
+                return candidate
+    return None
+
+
+def _extract_inline_url(page_html: str, page_url: str, rx: re.Pattern) -> Optional[str]:
+    if not page_html:
+        return None
+    for m in rx.finditer(page_html):
+        raw = m.group(1).replace(r"\/", "/").strip()
+        candidate = normalize_link(raw)
+        if candidate and not same_site(candidate, page_url) and not _is_share_or_social_junk(candidate):
+            return candidate
+    return None
+
+
+def find_same_site_ticket_redirect(
+    soup: Optional[BeautifulSoup],
+    page_url: str,
+    node: Dict[str, Any],
+) -> Optional[str]:
+    """Find a same-site ticket redirect endpoint (e.g. allevents.in/manage/tickets/book.php?...)
+    when no direct off-site link is visible in the HTML."""
+    offers = node.get("offers")
+    offer_list = offers if isinstance(offers, list) else ([offers] if isinstance(offers, dict) else [])
+    for offer in offer_list:
+        if not isinstance(offer, dict):
+            continue
+        raw = (offer.get("url") or "").strip()
+        if not raw:
+            continue
+        full = urljoin(page_url, raw)
+        if same_site(full, page_url) and not same_url(full, page_url):
+            low_path = urlsplit(full).path.lower()
+            if any(hint in low_path for hint in _REDIRECT_PATH_HINTS):
+                return full
+
+    if soup is None:
+        return None
+
+    for tag in soup.find_all(["a", "button"]):
+        label = " ".join(
+            filter(None, [tag.get_text(" ", strip=True), tag.get("aria-label") or "", tag.get("title") or ""])
+        )
+        if not (_BOOKING_TEXT.search(label) or label.strip().lower() == "tickets"):
+            continue
+        for attr in _LINK_ATTRS:
+            href = (tag.get(attr) or "").strip()
+            if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+                continue
+            full = urljoin(page_url, href)
+            if not same_site(full, page_url) or same_url(full, page_url):
+                continue
+            low_path = urlsplit(full).path.lower()
+            if any(hint in low_path for hint in _REDIRECT_PATH_HINTS):
+                return full
+    return None
+
+
 def find_event_links(
     soup: Optional[BeautifulSoup],
     page_url: str,
     node: Dict[str, Any],
+    page_html: str = "",
 ) -> Tuple[Optional[str], Optional[str]]:
     """Return (booking_link, website_url) preferring direct organiser links over an aggregator URL.
 
+    Checks JSON-LD offers.url, page anchors (href + data-url/data-href), embedded redirect
+    query params (?url=...), and inline JSON fields (ticket_url / ticketRedirectUrl).
     When booking_link points to a bare registration form (e.g. forms.gle) and no separate
     official website is linked on the page, website_url falls back to page_url so visitors
     still have a 'Know more' destination with full event details.
@@ -347,41 +461,56 @@ def find_event_links(
     booking_link: Optional[str] = None
     website_url: Optional[str] = None
 
-    # 1. Check JSON-LD offers.url if it points off-site
+    # 1. Check JSON-LD offers.url (off-site directly or via embedded redirect param)
     offers = node.get("offers")
     offer_list = offers if isinstance(offers, list) else ([offers] if isinstance(offers, dict) else [])
     for offer in offer_list:
         if not isinstance(offer, dict):
             continue
-        candidate = normalize_link(offer.get("url"))
+        raw_url = (offer.get("url") or "").strip()
+        if not raw_url:
+            continue
+        unwrapped = _unwrap_embedded_param(raw_url, page_url)
+        candidate = unwrapped or normalize_link(raw_url)
         if candidate and not same_site(candidate, page_url) and not _is_share_or_social_junk(candidate):
             booking_link = candidate
             break
 
-    # 2. Scan page anchors for registration vs official website links
+    # 2. Scan page anchors and ticket buttons for registration vs official website links
     if soup is not None:
-        for a in soup.find_all("a", href=True):
-            href = a["href"].strip()
-            if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
-                continue
+        for tag in soup.find_all(["a", "button"]):
+            raw_hrefs = [(tag.get(attr) or "").strip() for attr in _LINK_ATTRS]
             label = " ".join(
-                filter(None, [a.get_text(" ", strip=True), a.get("aria-label") or "", a.get("title") or ""])
+                filter(None, [tag.get_text(" ", strip=True), tag.get("aria-label") or "", tag.get("title") or ""])
             )
             if not label:
                 continue
-            is_booking = bool(_BOOKING_TEXT.search(label))
+            is_booking = bool(_BOOKING_TEXT.search(label)) or label.strip().lower() == "tickets"
             is_website = bool(_WEBSITE_TEXT.search(label))
             if not is_booking and not is_website:
                 continue
-            candidate = normalize_link(urljoin(page_url, href))
-            if not candidate or same_site(candidate, page_url) or _is_share_or_social_junk(candidate):
-                continue
-            if is_booking and not booking_link:
-                booking_link = candidate
-            if is_website and not website_url and not is_form_url(candidate):
-                website_url = candidate
+            for raw_href in raw_hrefs:
+                if not raw_href or raw_href.startswith(("#", "javascript:", "mailto:", "tel:")):
+                    continue
+                full = urljoin(page_url, raw_href)
+                candidate = _unwrap_embedded_param(full, page_url) or normalize_link(full)
+                if not candidate or same_site(candidate, page_url) or _is_share_or_social_junk(candidate):
+                    continue
+                if is_booking and not booking_link:
+                    booking_link = candidate
+                if is_website and not website_url and not is_form_url(candidate):
+                    website_url = candidate
+                break
             if booking_link and website_url:
                 break
+
+    # 3. Check inline script JSON (e.g. AllEvents ticket_url / ticketRedirectUrl)
+    if not booking_link and page_html:
+        booking_link = _extract_inline_url(page_html, page_url, _INLINE_TICKET_URL_RE)
+    if not website_url and page_html:
+        inline_site = _extract_inline_url(page_html, page_url, _INLINE_WEBSITE_URL_RE)
+        if inline_site and not is_form_url(inline_site):
+            website_url = inline_site
 
     # If the page only exposed an official website link, use it as the primary booking link.
     if not booking_link and website_url:

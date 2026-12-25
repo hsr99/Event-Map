@@ -5,10 +5,18 @@ Each function returns a tidy value, or None when the input isn't usable.
 """
 import re
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
 _INSTAGRAM_HANDLE = re.compile(r"^[A-Za-z0-9._]{1,30}$")
 _DOMAIN_LIKE = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+(/\S*)?$", re.IGNORECASE)
+_TRACKING_PARAMS = frozenset({
+    "ref", "ref_src", "ref_url", "referrer", "referral",
+    "fbclid", "gclid", "gbraid", "wbraid", "dclid", "msclkid",
+    "igshid", "igsh", "mc_cid", "mc_eid", "_ga", "_gl",
+    "aff", "affiliate", "aff_id", "click_id", "clickid",
+    "trk", "tracking_id", "share_source", "ae_ref", "ae_src",
+    "utm", "si",
+})
 
 
 def normalize_phone(value: Optional[str]) -> Optional[str]:
@@ -47,6 +55,20 @@ def normalize_instagram(value: Optional[str]) -> Optional[str]:
     return text
 
 
+def strip_tracking_params(url: str) -> str:
+    """Remove ?ref=, ?utm_*=, ?fbclid=, etc. while preserving functional query params."""
+    parts = urlsplit(url)
+    if not parts.query:
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, "", parts.fragment))
+    kept = [
+        (k, v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_PARAMS
+    ]
+    new_query = urlencode(kept, doseq=True)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, new_query, parts.fragment))
+
+
 def normalize_link(value: Optional[str]) -> Optional[str]:
     """Booking links printed on posters often lack 'https://' (e.g. 'bit.ly/xyz')."""
     text = (value or "").strip()
@@ -57,4 +79,4 @@ def normalize_link(value: Optional[str]) -> Optional[str]:
     parsed = urlparse(text)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return None
-    return text
+    return strip_tracking_params(text)

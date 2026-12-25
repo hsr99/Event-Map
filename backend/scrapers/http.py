@@ -14,7 +14,7 @@ import os
 import random
 import time
 from typing import Callable, Dict, Optional, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import httpx
@@ -139,3 +139,46 @@ class PoliteClient:
             raise SourceBlocked(url, resp.status_code)
         resp.raise_for_status()
         return resp
+
+    def resolve_external_redirect(self, url: str, *, max_hops: int = 5) -> Optional[str]:
+        """Follow same-site redirect hops (e.g. allevents.in/manage/tickets/book.php?...)
+        and stop immediately as soon as a Location header or HTML redirect points off-site,
+        so we never fetch third-party ticketing servers (BookMyShow / District / etc.)."""
+        from backend.contacts import normalize_link
+        from backend.scrapers.jsonld import extract_html_redirect_target, same_site
+
+        current = url
+        for _ in range(max_hops):
+            allowed, _ = self.robots_allowed(current)
+            if not allowed:
+                return None
+            host = self._host_key(current)
+            self._pace(host)
+            try:
+                resp = self._client.get(
+                    current,
+                    timeout=min(self.timeout, 12.0),
+                    headers={"User-Agent": self.user_agent},
+                    follow_redirects=False,
+                )
+            except httpx.HTTPError:
+                return None
+
+            if resp.status_code in (301, 302, 303, 307, 308):
+                loc = (resp.headers.get("location") or "").strip()
+                if not loc:
+                    return None
+                nxt = urljoin(current, loc)
+                if not same_site(nxt, url):
+                    return normalize_link(nxt)
+                if nxt == current:
+                    return None
+                current = nxt
+                continue
+
+            if resp.status_code == 200:
+                target = extract_html_redirect_target(resp.text[:250_000], current)
+                if target and not same_site(target, url):
+                    return target
+            return None
+        return None

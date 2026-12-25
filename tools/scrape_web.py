@@ -124,6 +124,8 @@ def main() -> int:
     ap.add_argument("--source", type=int, help="run one specific scrape_sources ID directly")
     ap.add_argument("--refresh", action="store_true", help="re-scrape existing review/published events to enrich missing fields")
     ap.add_argument("--event", type=int, help="with --refresh: re-scrape only this single event ID")
+    ap.add_argument("--match", help="with --refresh: only refresh events whose booking_link or source_url contains this text (e.g. allevents)")
+    ap.add_argument("--no-vlm", action="store_true", help="with --refresh: skip poster VLM reads (fast, zero AI quota)")
     ap.add_argument("--dry-run", action="store_true", help="with --source or --refresh: print results without saving")
     ap.add_argument("--ai-budget", type=int, default=DEFAULT_AI_BUDGET, help="max VLM reads for this run")
     args = ap.parse_args()
@@ -139,16 +141,23 @@ def main() -> int:
             targets = [ev]
         else:
             targets = store.list_admin_events("review") + store.list_admin_events("published")
-        print(f"[WebScrape] Refreshing {len(targets)} event(s){' (dry run)' if args.dry_run else ''}...")
+            if args.match:
+                needle = args.match.lower()
+                targets = [
+                    ev for ev in targets
+                    if needle in ((ev.get("booking_link") or "") + " " + ((ev.get("submission") or {}).get("source_url") or "")).lower()
+                ]
+        print(f"[WebScrape] Refreshing {len(targets)} event(s){' (no VLM)' if args.no_vlm else ''}{' (dry run)' if args.dry_run else ''}...")
         updated_count = 0
         with PoliteClient() as client:
             for ev in targets:
-                _, changed = rescrape_event(ev, client=client, dry_run=args.dry_run)
-                title = (ev.get("title") or "Untitled")[:50]
+                updated, changed = rescrape_event(ev, client=client, dry_run=args.dry_run, use_vlm=not args.no_vlm)
+                title = (ev.get("title") or "Untitled")[:45]
                 if changed:
                     updated_count += 1
                     verb = "would update" if args.dry_run else "updated"
-                    print(f"  [#{ev['id']}] {title} -> {verb}: {', '.join(changed)}")
+                    extra = f" -> {updated.get('booking_link')}" if "booking_link" in changed and not args.dry_run else ""
+                    print(f"  [#{ev['id']}] {title} -> {verb}: {', '.join(changed)}{extra}")
                 else:
                     print(f"  [#{ev['id']}] {title} -> no new details")
         print(f"\n[WebScrape] Refresh done: {updated_count}/{len(targets)} event(s) had new details.")
