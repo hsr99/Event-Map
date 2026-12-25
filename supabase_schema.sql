@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS public.events (
     price        INTEGER NOT NULL DEFAULT 0 CHECK (price >= 0),
     is_free      BOOLEAN NOT NULL DEFAULT TRUE,
     description  TEXT,
+    full_description TEXT,              -- longer cleaned details shown behind "Read more"
+    schedule     JSONB,                 -- optional lineup/programme slots for multi-artist / sabha festivals
     image_url    TEXT,
     booking_link TEXT,
     website_url  TEXT,                  -- official event/organiser page ("Know more")
@@ -72,6 +74,8 @@ ALTER TABLE public.events ADD COLUMN IF NOT EXISTS contact_phone TEXT;
 ALTER TABLE public.events ADD COLUMN IF NOT EXISTS instagram TEXT;
 ALTER TABLE public.events ADD COLUMN IF NOT EXISTS website_url TEXT;
 ALTER TABLE public.events ADD COLUMN IF NOT EXISTS prize_pool TEXT;
+ALTER TABLE public.events ADD COLUMN IF NOT EXISTS full_description TEXT;
+ALTER TABLE public.events ADD COLUMN IF NOT EXISTS schedule JSONB;
 
 -- Poster-only submissions: details can be missing until review, never once published.
 ALTER TABLE public.events ALTER COLUMN title    DROP NOT NULL;

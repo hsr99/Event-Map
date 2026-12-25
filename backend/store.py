@@ -32,12 +32,12 @@ STATUSES = ("review", "published", "hidden", "expired")
 
 # Columns visitors may see. Private intake data lives in `submissions`.
 EVENT_COLUMNS = (
-    "id,title,category,area,venue,date,end_date,price,is_free,description,"
+    "id,title,category,area,venue,date,end_date,price,is_free,description,full_description,schedule,"
     "image_url,booking_link,website_url,prize_pool,contact_phone,instagram,lat,lng,is_featured,status,created_at"
 )
 WRITABLE_EVENT_FIELDS = (
     "title", "category", "area", "venue", "date", "end_date", "price", "is_free",
-    "description", "image_url", "booking_link", "website_url", "prize_pool",
+    "description", "full_description", "schedule", "image_url", "booking_link", "website_url", "prize_pool",
     "contact_phone", "instagram", "lat", "lng", "is_featured", "status",
 )
 
@@ -190,6 +190,18 @@ def find_submission_by_source_url(source_url: str) -> Optional[Dict[str, Any]]:
     return row
 
 
+_TEXT_DASH_FIELDS = ("title", "venue", "area", "description", "full_description", "prize_pool")
+
+
+def _strip_unicode_dashes(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Replace em/en dashes with plain hyphens on writable text fields."""
+    for key in _TEXT_DASH_FIELDS:
+        val = row.get(key)
+        if isinstance(val, str) and ("\u2013" in val or "\u2014" in val):
+            row[key] = re.sub(r"[ \t]*[\u2013\u2014][ \t]*", " - ", val)
+    return row
+
+
 def create_event(
     event: Dict[str, Any],
     *,
@@ -208,7 +220,7 @@ def create_event(
         if existing:
             raise DuplicatePoster(existing.get("event_id"))
 
-    row = {k: event[k] for k in WRITABLE_EVENT_FIELDS if k in event}
+    row = _strip_unicode_dashes({k: event[k] for k in WRITABLE_EVENT_FIELDS if k in event})
     if row.get("category") is not None and row["category"] not in CATEGORIES:
         raise ValueError(f"Unknown category: {row.get('category')!r}")
     row.setdefault("status", "review")
@@ -305,11 +317,25 @@ def get_admin_event(event_id: int) -> Optional[Dict[str, Any]]:
 
 
 def update_event(event_id: int, fields: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    row = {k: v for k, v in fields.items() if k in WRITABLE_EVENT_FIELDS and k != "status"}
+    row = _strip_unicode_dashes({k: v for k, v in fields.items() if k in WRITABLE_EVENT_FIELDS and k != "status"})
     if row.get("category") is not None and row["category"] not in CATEGORIES:
         raise ValueError(f"Unknown category: {row.get('category')!r}")
     if row:
         client().table("events").update(row).eq("id", event_id).execute()
+    return get_admin_event(event_id)
+
+
+def attach_event_poster(event_id: int, data: bytes, poster: PosterInfo) -> Optional[Dict[str, Any]]:
+    """Upload a poster to Supabase Storage and attach it to an existing event."""
+    image_url = upload_poster(data, poster)
+    client().table("events").update({"image_url": image_url}).eq("id", event_id).execute()
+    try:
+        client().table("submissions").update({
+            "poster_path": poster.storage_path,
+            "poster_fingerprint": poster.fingerprint,
+        }).eq("event_id", event_id).execute()
+    except Exception:
+        pass
     return get_admin_event(event_id)
 
 

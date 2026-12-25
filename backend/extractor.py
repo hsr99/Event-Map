@@ -20,6 +20,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from backend.classify import clean_description, format_full_description, normalize_schedule
 from extract_poster_vlm import extract_from_image  # noqa: E402
 
 IST = "+05:30"
@@ -106,6 +107,8 @@ def vlm_to_event(vlm: Dict[str, Any], filename: str = "") -> Dict[str, Any]:
 
     price = parse_price(vlm.get("ticket_price"))
     title = (vlm.get("event_name") or "").strip() or _title_from_filename(filename)
+    desc = clean_description(vlm.get("description") or "")
+    full_desc = format_full_description(title, vlm.get("full_description") or "", desc)
     return {
         "title": title,
         "category": map_category(vlm.get("category")),
@@ -121,7 +124,9 @@ def vlm_to_event(vlm: Dict[str, Any], filename: str = "") -> Dict[str, Any]:
         "website_url": (vlm.get("website_url") or "").strip(),
         "contact_phone": (vlm.get("contact_phone") or "").strip(),
         "instagram": (vlm.get("instagram") or "").strip(),
-        "description": (vlm.get("description") or "").strip(),
+        "description": desc,
+        "full_description": full_desc,
+        "schedule": normalize_schedule(vlm.get("schedule")),
         "needs_review": review,
         "backend": vlm.get("backend", "unknown"),
     }
@@ -161,6 +166,8 @@ def heuristic_event(filename: str = "") -> Dict[str, Any]:
         "contact_phone": "",
         "instagram": "",
         "description": "",
+        "full_description": None,
+        "schedule": None,
         "needs_review": ["extraction_failed"],
         "backend": "heuristic",
     }

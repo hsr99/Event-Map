@@ -24,6 +24,7 @@ import httpx
 
 from backend import dedupe, store
 from backend.caption_check import check_caption, rules_out
+from backend.classify import format_full_description, normalize_schedule, summarize_description
 from backend.contacts import normalize_instagram, normalize_link, normalize_phone
 from backend.extractor import extract_poster_details
 from backend.geocoder import resolve_venue_coordinates
@@ -144,13 +145,19 @@ def new_posts(posts: List[Dict[str, Any]], seen_ids: set, cutoff: datetime) -> L
     return [p for p in latest if p["date"] >= cutoff and p["shortcode"] not in seen_ids and p["image_url"]]
 
 
-def _build_event_from_details(details: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+def _build_event_from_details(details: Dict[str, Any], caption: str = "") -> Tuple[Dict[str, Any], List[str]]:
     geo = resolve_venue_coordinates(details["venue"], details["area"])
     review = list(details["needs_review"])
     if geo["precision"] == "city":
         review.append("location")
+    title = details["title"][:200]
+    description = summarize_description(title, details["description"])
+    full_description = (
+        details.get("full_description")
+        or format_full_description(title, caption, description)
+    )
     event = {
-        "title": details["title"][:200],
+        "title": title,
         "category": details["category"],
         "venue": geo.get("venue") or details["venue"] or "Chennai, Tamil Nadu",
         "area": geo["area"] if geo["precision"] == "venue" else (details["area"] or geo["area"]),
@@ -159,7 +166,9 @@ def _build_event_from_details(details: Dict[str, Any]) -> Tuple[Dict[str, Any], 
         "price": details["price"],
         "is_free": details["isFree"],
         "prize_pool": (details.get("prize_pool") or "").strip()[:80] or None,
-        "description": details["description"],
+        "description": description,
+        "full_description": full_description,
+        "schedule": normalize_schedule(details.get("schedule")),
         "booking_link": normalize_link(details["booking_link"]),
         "website_url": normalize_link(details.get("website_url")),
         "contact_phone": normalize_phone(details.get("contact_phone")),
@@ -231,7 +240,7 @@ def handle_post(
         say(f"skip, '{details['title'][:40]}' {reason}")
         return "skipped", reason
 
-    event, review = _build_event_from_details(details)
+    event, review = _build_event_from_details(details, caption=post.get("caption") or "")
     event["instagram"] = event["instagram"] or handle
     # If the post has no registration link (e.g. "DM for details") or only a bare form,
     # point "Know more" directly to the Instagram post itself.

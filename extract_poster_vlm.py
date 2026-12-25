@@ -70,7 +70,20 @@ information and return ONLY a valid JSON object with these exact keys:
   "category":      string | null,   // one of: tech, music, comedy, art_workshop,
                                     //   sports_fitness, food_drink, networking_business,
                                     //   film_theatre, community_social, college_cultural
-  "description":   string | null,   // 1-2 sentence summary of the event, in English
+  "description":      string | null,   // 1-2 crisp, grammatically correct English sentences summarizing the event (no ALL CAPS, no emojis, no em dashes)
+  "full_description": string | null,   // extra factual highlights, rules, inclusions, team size, or notes beyond the short summary (or null if none)
+  "schedule":         [                // ONLY if the poster lists multiple artists, concerts, or sessions (e.g. Carnatic sabha schedule / festival lineup), else null
+    {
+      "date":         string | null,   // ISO YYYY-MM-DD (or null if same as main event date)
+      "time":         string | null,   // 24-h HH:MM
+      "artist":       string,          // performer, speaker, or session name
+      "role":         string | null,   // e.g. "Vocal", "Violin", "Bharatanatyam", "Talk", "DJ Set"
+      "accompanists": string | null,   // e.g. "L. Ramakrishnan (Violin), Delhi Sairam (Mridangam)"
+      "stage":        string | null,   // hall or stage if specified
+      "price":        number | null,   // ticket price in INR if slot-specific, else null
+      "is_free":      boolean | null
+    }
+  ] | null,
   "confidence": {
     "event_name":   float,
     "date":         float,
@@ -140,7 +153,7 @@ def image_to_data_url(img: Image.Image) -> str:
 REQUIRED_FIELDS = [
     "event_name", "date", "date_end", "time", "time_end",
     "venue", "area", "ticket_price", "prize_pool", "booking_link", "website_url",
-    "category", "description", "contact_phone", "instagram",
+    "category", "description", "full_description", "schedule", "contact_phone", "instagram",
 ]
 CONFIDENCE_FIELDS = [
     "event_name", "date", "time", "venue", "area",

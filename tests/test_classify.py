@@ -1,7 +1,14 @@
 """Unit tests for backend/classify.py (keyword rules, no LLM calls)."""
 import unittest
 
-from backend.classify import classify_event, classify_keywords, clean_description, summarize_description
+from backend.classify import (
+    classify_event,
+    classify_keywords,
+    clean_description,
+    format_full_description,
+    normalize_schedule,
+    summarize_description,
+)
 
 
 class TestClassify(unittest.TestCase):
@@ -43,6 +50,48 @@ class TestClassify(unittest.TestCase):
         trimmed = summarize_description("PROMPTX 2026", messy, allow_llm=False)
         self.assertLessEqual(len(trimmed), 240)
         self.assertNotIn("Join us", trimmed)
+
+    def test_format_full_description_skips_redundant_text(self):
+        short = "Annual Carnatic music concert at Narada Gana Sabha."
+        self.assertIsNone(format_full_description("Margazhi", short, short))
+
+        rich = (
+            "Annual Carnatic music festival featuring 20 evening kutcheris.\n\n"
+            "- Morning lecture demonstrations from 8:30 am (Free entry)\n"
+            "- Evening main concerts at 6:30 pm with season passes available at the hall."
+        )
+        full = format_full_description("Margazhi", rich, short)
+        self.assertIsNotNone(full)
+        self.assertIn("Morning lecture demonstrations", full)
+
+    def test_normalize_schedule_sorts_and_cleans_slots(self):
+        raw = [
+            {
+                "date": "2026-12-25",
+                "time": "19:00",
+                "artist": "Sanjay Subrahmanyan",
+                "role": "Vocal",
+                "price": "1000",
+                "booking_link": "https://example.com/book?id=9&utm_source=ae&ref=1",
+            },
+            {
+                "date": "2026-12-24",
+                "time": "16:30",
+                "artist": "Ranjani & Gayatri",
+                "role": "Vocal",
+                "accompanists": "L. Ramakrishnan (Violin), Delhi Sairam (Mridangam)",
+                "is_free": True,
+            },
+            {"artist": ""},  # invalid blank row dropped
+        ]
+        cleaned = normalize_schedule(raw)
+        self.assertEqual(len(cleaned), 2)
+        self.assertEqual(cleaned[0]["artist"], "Ranjani & Gayatri")
+        self.assertTrue(cleaned[0]["is_free"])
+        self.assertEqual(cleaned[1]["artist"], "Sanjay Subrahmanyan")
+        self.assertEqual(cleaned[1]["price"], 1000)
+        self.assertFalse(cleaned[1]["is_free"])
+        self.assertEqual(cleaned[1]["booking_link"], "https://example.com/book?id=9")
 
 
 if __name__ == "__main__":

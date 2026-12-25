@@ -16,7 +16,7 @@ import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
@@ -27,6 +27,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel
 
 from backend import dedupe, store
+from backend.classify import normalize_schedule
 from backend.contacts import normalize_instagram, normalize_link, normalize_phone
 from backend.extractor import extract_poster_details
 from backend.geocoder import resolve_venue_coordinates
@@ -156,9 +157,13 @@ def from_extraction(details: Dict[str, Any]) -> Dict[str, Any]:
         out["category"] = details["category"]
     if raw.get("date"):
         out["date"], out["end_date"] = details["date"], details.get("end_date")
-    for key in ("venue", "area", "description", "prize_pool"):
+    for key in ("venue", "area", "description", "full_description", "prize_pool"):
         if details.get(key):
             out[key] = details[key]
+    if details.get("schedule"):
+        sched = normalize_schedule(details.get("schedule"))
+        if sched:
+            out["schedule"] = sched
     if raw.get("ticket_price"):
         out["price"], out["is_free"] = details["price"], details["is_free"]
     for key, clean in (("booking_link", normalize_link), ("website_url", normalize_link),
@@ -350,6 +355,8 @@ async def extract_poster(request: Request, poster: UploadFile = File(...)):
         "venue": venue or "",
         "area": area or "",
         "description": found.get("description", ""),
+        "full_description": found.get("full_description") or "",
+        "schedule": found.get("schedule") or [],
         "booking_link": found.get("booking_link", ""),
         "website_url": found.get("website_url", ""),
         "prize_pool": found.get("prize_pool", ""),
@@ -445,7 +452,8 @@ async def submit_event(
         extracted_raw = details.get("raw")
         found = from_extraction(details)
         for key in ("title", "category", "venue", "area", "date", "end_date", "description",
-                    "booking_link", "website_url", "prize_pool", "contact_phone", "instagram"):
+                    "full_description", "schedule", "booking_link", "website_url", "prize_pool",
+                    "contact_phone", "instagram"):
             if not event.get(key) and found.get(key):
                 event[key] = found[key]
 
@@ -556,6 +564,8 @@ class EventEdit(BaseModel):
     price: Optional[int] = None
     is_free: Optional[bool] = None
     description: Optional[str] = None
+    full_description: Optional[str] = None
+    schedule: Optional[List[Dict[str, Any]]] = None
     booking_link: Optional[str] = None
     website_url: Optional[str] = None
     prize_pool: Optional[str] = None
@@ -610,6 +620,10 @@ def admin_edit_event(event_id: int, edit: EventEdit):
         fields["end_date"] = parse_datetime(given["end_date"], "End date")
     if "description" in given:
         fields["description"] = clean_text(given["description"], "Description", 2000)
+    if "full_description" in given:
+        fields["full_description"] = clean_text(given["full_description"], "Full details", 6000) or None
+    if "schedule" in given:
+        fields["schedule"] = normalize_schedule(given["schedule"]) if given["schedule"] else None
     if "booking_link" in given:
         fields["booking_link"] = check_link(given["booking_link"])
     if "website_url" in given:
@@ -664,6 +678,16 @@ def admin_set_status(event_id: int, change: StatusChange):
             raise HTTPException(status_code=422, detail=f"Fill in the {describe_missing(missing)} before publishing.")
     store.set_status(event_id, change.status)
     return with_location_note(admin_event_or_404(event_id))
+
+
+@app.post("/api/admin/events/{event_id}/poster", dependencies=[Depends(require_admin)])
+async def admin_upload_event_poster(event_id: int, poster: UploadFile = File(...)):
+    """Upload or replace the poster image for an existing event."""
+    admin_event_or_404(event_id)
+    data = await read_poster(poster)
+    poster_info = inspect_poster(data)
+    updated = await run_in_threadpool(store.attach_event_poster, event_id, data, poster_info)
+    return with_location_note(updated)
 
 
 @app.post("/api/admin/events/{event_id}/rescrape", dependencies=[Depends(require_admin)])
