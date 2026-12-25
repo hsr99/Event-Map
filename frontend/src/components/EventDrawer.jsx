@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowUpRight, Bookmark, ExternalLink, Maximize2, Phone, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { ArrowUpRight, Bookmark, ChevronDown, ExternalLink, Maximize2, Phone, Search, X, ZoomIn, ZoomOut } from 'lucide-react';
 import EventImage from './EventImage';
 import { useUser } from '../data/userContext';
 import { formatLongDate, formatPrice, formatTimeRange } from '../lib/format';
@@ -71,11 +71,88 @@ const safeLink = (url) => {
 const sameUrl = (a, b) =>
   Boolean(a && b) && a.trim().replace(/\/+$/, '').toLowerCase() === b.trim().replace(/\/+$/, '').toLowerCase();
 
+const formatSlotTime = (raw) => {
+  if (!raw) return '';
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(raw).trim());
+  if (!m) return String(raw);
+  const h = parseInt(m[1], 10);
+  const suffix = h >= 12 ? 'pm' : 'am';
+  const h12 = h % 12 || 12;
+  return `${h12}:${m[2]} ${suffix}`;
+};
+
+const formatDayTab = (ymd) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd || '')) return ymd || 'Schedule';
+  const d = new Date(`${ymd}T12:00:00+05:30`);
+  if (Number.isNaN(d.getTime())) return ymd;
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+  }).format(d);
+};
+
+const todayChennaiYmd = () =>
+  new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+
 export default function EventDrawer({ event, onClose }) {
   const { isSaved, toggleSaved } = useUser();
   const saved = isSaved(event.id);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [zoomed, setZoomed] = useState(false);
+  const [showMore, setShowMore] = useState(false);
+  const [artistQuery, setArtistQuery] = useState('');
+  const [todayYmd] = useState(todayChennaiYmd);
+
+  const schedule = useMemo(
+    () => (Array.isArray(event.schedule) ? event.schedule.filter((s) => s && (s.artist || s.title)) : []),
+    [event.schedule],
+  );
+
+  const scheduleDays = useMemo(() => {
+    const fallbackDay = (event.date || '').slice(0, 10) || 'Schedule';
+    const map = new Map();
+    for (const slot of schedule) {
+      const key = slot.date || fallbackDay;
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(slot);
+    }
+    return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b));
+  }, [schedule, event.date]);
+
+  const defaultDay = useMemo(() => {
+    if (scheduleDays.length === 0) return '';
+    const upcoming = scheduleDays.find(([d]) => d >= todayYmd);
+    return upcoming ? upcoming[0] : scheduleDays[0][0];
+  }, [scheduleDays, todayYmd]);
+
+  const [selectedDay, setSelectedDay] = useState('');
+  const activeDay = scheduleDays.some(([d]) => d === selectedDay) ? selectedDay : defaultDay;
+
+  const filteredSchedule = useMemo(() => {
+    const q = artistQuery.trim().toLowerCase();
+    if (!q) {
+      const found = scheduleDays.find(([d]) => d === activeDay);
+      return found ? found[1] : [];
+    }
+    return schedule.filter((s) =>
+      [s.artist, s.title, s.role, s.accompanists, s.stage, s.notes]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q)),
+    );
+  }, [artistQuery, schedule, scheduleDays, activeDay]);
+
+  const fullParagraphs = useMemo(() => {
+    const raw = (event.full_description || '').trim();
+    if (!raw) return [];
+    return raw.split(/\n+/).map((p) => p.trim()).filter(Boolean);
+  }, [event.full_description]);
 
   const action = contactAction(event);
   const rawWebsite = safeLink(event.website_url);
@@ -196,9 +273,9 @@ export default function EventDrawer({ event, onClose }) {
             transition={{ delay: 0.2, duration: 0.5, ease: EASE }}
             className="px-6 pb-10 pt-8 sm:px-10"
           >
-            <p className="flex items-center gap-3 text-[11px] uppercase tracking-[0.22em] text-muted">
+            <p className="flex items-center gap-2 text-[11px] uppercase tracking-[0.22em] text-muted">
               <span className="text-teal-700 dark:text-teal-400">{CATEGORY_NAMES[event.category] || event.category}</span>
-              <span aria-hidden className="h-px w-5 bg-current opacity-40" />
+              <span aria-hidden className="opacity-45">·</span>
               <span>{event.area}</span>
             </p>
             <h2
@@ -208,6 +285,37 @@ export default function EventDrawer({ event, onClose }) {
               {event.title}
             </h2>
             <p className="mt-6 text-lg leading-relaxed text-ink/75 dark:text-bone/75">{event.description}</p>
+
+            {fullParagraphs.length > 0 && (
+              <div className="mt-4">
+                <button
+                  type="button"
+                  onClick={() => setShowMore((v) => !v)}
+                  aria-expanded={showMore}
+                  className="cursor-pointer inline-flex items-center gap-1.5 text-xs uppercase tracking-[0.2em] text-teal-700 transition-colors hover:text-ink dark:text-teal-400 dark:hover:text-bone"
+                >
+                  <span>{showMore ? 'Show less' : 'Read full details'}</span>
+                  <ChevronDown
+                    className={`size-3.5 transition-transform duration-200 ${showMore ? 'rotate-180' : ''}`}
+                    strokeWidth={1.75}
+                  />
+                </button>
+                {showMore && (
+                  <div className="mt-3 space-y-2.5 border-l-2 border-line pl-4 text-sm leading-relaxed text-ink/80 dark:text-bone/80">
+                    {fullParagraphs.map((para, idx) =>
+                      /^[-*]\s+/.test(para) ? (
+                        <p key={idx} className="flex gap-2">
+                          <span aria-hidden className="text-teal-700 dark:text-teal-400">·</span>
+                          <span>{para.replace(/^[-*]\s+/, '')}</span>
+                        </p>
+                      ) : (
+                        <p key={idx}>{para}</p>
+                      ),
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             <dl className="mt-8 border-t border-line sm:mt-10">
               {details.map(([term, value]) => (
@@ -219,6 +327,119 @@ export default function EventDrawer({ event, onClose }) {
                 </div>
               ))}
             </dl>
+
+            {schedule.length > 0 && (
+              <section aria-label="Programme and lineup" className="mt-8 sm:mt-10">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h3 className="text-[11px] uppercase tracking-[0.26em] text-muted">
+                    Programme · {schedule.length} {schedule.length === 1 ? 'session' : 'sessions'}
+                  </h3>
+                  {scheduleDays.length > 1 && (
+                    <span className="text-xs italic text-muted">
+                      {scheduleDays.length} days
+                    </span>
+                  )}
+                </div>
+
+                {schedule.length >= 6 && (
+                  <div className="relative mt-3">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted" />
+                    <input
+                      type="search"
+                      value={artistQuery}
+                      onChange={(e) => setArtistQuery(e.target.value)}
+                      placeholder="Filter by artist, instrument or hall..."
+                      aria-label="Filter programme by artist"
+                      className="w-full border border-line bg-transparent py-2 pl-8 pr-3 text-sm outline-none transition-colors focus:border-teal-700 dark:focus:border-teal-400"
+                    />
+                  </div>
+                )}
+
+                {scheduleDays.length > 1 && !artistQuery.trim() && (
+                  <div className="mt-3 flex gap-1.5 overflow-x-auto pb-1">
+                    {scheduleDays.map(([day, slots]) => (
+                      <button
+                        key={day}
+                        type="button"
+                        onClick={() => setSelectedDay(day)}
+                        className={`shrink-0 cursor-pointer border px-2.5 py-1.5 text-[11px] uppercase tracking-[0.14em] transition-colors ${
+                          activeDay === day
+                            ? 'border-ink bg-ink text-ivory dark:border-bone dark:bg-bone dark:text-ink'
+                            : 'border-line text-muted hover:border-ink/40 hover:text-ink dark:hover:border-bone/40 dark:hover:text-bone'
+                        }`}
+                      >
+                        {formatDayTab(day)}
+                        <span className="ml-1.5 opacity-70">{slots.length}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {filteredSchedule.length === 0 ? (
+                  <p className="mt-4 py-4 text-sm italic text-muted">No matching artists in this programme.</p>
+                ) : (
+                  <ul className="mt-3 border-t border-line">
+                    {filteredSchedule.map((slot, idx) => {
+                      const slotLink = safeLink(slot.booking_link);
+                      const hasSlotPrice = slot.is_free !== undefined || slot.price !== undefined;
+                      const slotFree = Boolean(slot.is_free) || (slot.price === 0 && slot.is_free !== false);
+                      return (
+                        <li
+                          key={`${slot.date || ''}-${slot.time || ''}-${slot.artist || ''}-${idx}`}
+                          className="grid grid-cols-[4.5rem_1fr_auto] items-start gap-3 border-b border-line py-3 text-sm"
+                        >
+                          <div className="pt-0.5 text-xs tabular-nums text-muted">
+                            {artistQuery.trim() && slot.date && (
+                              <span className="block text-[10px] uppercase tracking-wider">{formatDayTab(slot.date)}</span>
+                            )}
+                            <span>{formatSlotTime(slot.time) || 'TBA'}</span>
+                          </div>
+                          <div className="min-w-0">
+                            <p className="flex flex-wrap items-center gap-2 font-medium leading-snug">
+                              <span>{slot.artist || slot.title}</span>
+                              {slot.role && (
+                                <span className="border border-line px-1.5 py-0.5 text-[10px] font-normal uppercase tracking-wider text-muted">
+                                  {slot.role}
+                                </span>
+                              )}
+                            </p>
+                            {(slot.accompanists || slot.stage) && (
+                              <p className="mt-0.5 text-xs italic text-muted">
+                                {[slot.accompanists, slot.stage].filter(Boolean).join(' · ')}
+                              </p>
+                            )}
+                            {slot.notes && <p className="mt-0.5 text-xs text-muted">{slot.notes}</p>}
+                          </div>
+                          <div className="flex flex-col items-end gap-1 text-xs">
+                            {hasSlotPrice && (
+                              <span
+                                className={
+                                  slotFree
+                                    ? 'text-teal-700 dark:text-teal-400'
+                                    : 'text-yellow-700 dark:text-yellow-500'
+                                }
+                              >
+                                {slotFree ? 'Free' : slot.price > 0 ? `₹${slot.price.toLocaleString('en-IN')}` : 'Paid'}
+                              </span>
+                            )}
+                            {slotLink && (
+                              <a
+                                href={slotLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-0.5 text-[11px] uppercase tracking-wider text-teal-700 hover:underline dark:text-teal-400"
+                              >
+                                Book <ArrowUpRight className="size-3" />
+                              </a>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </section>
+            )}
           </motion.div>
         </div>
 

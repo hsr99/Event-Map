@@ -29,6 +29,7 @@ const whenBadge = (event) => {
 
 export default function EventCard({ event, onSelect, ref }) {
   const when = whenBadge(event);
+  const sessionCount = Array.isArray(event.schedule) ? event.schedule.length : 0;
 
   return (
     <motion.article
@@ -58,9 +59,9 @@ export default function EventCard({ event, onSelect, ref }) {
       </div>
 
       <div className="flex flex-1 flex-col p-2 sm:p-6">
-        <p className="hidden items-center gap-3 text-[11px] uppercase tracking-[0.22em] text-muted sm:flex">
+        <p className="hidden items-center gap-2 text-[11px] uppercase tracking-[0.22em] text-muted sm:flex">
           <span className="text-teal-700 dark:text-teal-400">{event.category}</span>
-          <span aria-hidden className="h-px w-5 bg-current opacity-40" />
+          <span aria-hidden className="opacity-45">·</span>
           <span className="truncate">{event.area}</span>
           {when && (
             <span className={`ml-auto shrink-0 text-[10px] tracking-[0.18em] ${when.tone}`}>
@@ -82,13 +83,13 @@ export default function EventCard({ event, onSelect, ref }) {
 
         {/* Phones: just the date under the title; tap for the rest */}
         <time dateTime={event.date} className="mt-1 text-[10px] italic text-muted sm:hidden">
-          {when ? `${when.label} · ` : ''}{formatDate(event.date)}
+          {when ? `${when.label} · ` : ''}{formatDate(event.date)}{sessionCount > 1 ? ` · ${sessionCount} sessions` : ''}
         </time>
 
         <div className="mt-auto hidden pt-6 sm:block">
           <div className="flex items-baseline justify-between gap-4 border-t border-line pt-4 text-sm">
             <time dateTime={event.date} className="italic text-muted">
-              {formatDate(event.date)} · {formatTime(event.date)}
+              {formatDate(event.date)} · {formatTime(event.date)}{sessionCount > 1 ? ` · ${sessionCount} sessions` : ''}
             </time>
             <span className={event.isFree ? 'text-teal-700 dark:text-teal-400' : 'text-yellow-700 dark:text-yellow-500'}>
               {formatPrice(event)}

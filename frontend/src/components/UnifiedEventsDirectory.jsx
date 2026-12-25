@@ -5,11 +5,9 @@ import {
   ArrowLeft,
   Search,
   X,
-  Grid2X2,
   LayoutGrid,
   Map as MapIcon,
   Columns2,
-  Sparkles,
   ChevronRight,
   ChevronLeft,
   ArrowUpRight,
@@ -18,24 +16,46 @@ import {
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import EventCard from './EventCard';
 import EventDrawer from './EventDrawer';
-import Select from './Select';
-import CategoryBentoOverlay from './CategoryBentoOverlay';
 import ChennaiMap from './ChennaiMap';
 import { useEvents } from '../data/eventsContext';
 import { formatDate, formatTime } from '../lib/format';
 import { eventDescription, eventJsonLd, usePageMeta } from '../lib/seo';
 import { LANDINGS, landingPath } from '../lib/landings';
 
-const BUDGETS = ['All', 'Free', 'Ticketed'];
+const BUDGETS = [
+  { value: 'All', label: 'Any price' },
+  { value: 'Free', label: 'Free only' },
+  { value: 'Ticketed', label: 'Ticketed' },
+];
 const TIME_FILTERS = [
-  { id: 'all', label: 'All Dates' },
+  { id: 'all', label: 'Anytime' },
   { id: 'today', label: 'Today' },
   { id: 'tomorrow', label: 'Tomorrow' },
   { id: 'week', label: 'This Week' },
 ];
+const CATEGORY_TABS = [
+  { id: 'all', label: 'All' },
+  { id: 'concerts', label: 'Concerts & Gigs' },
+  { id: 'tech-events', label: 'Tech Events' },
+  { id: 'college-culturals', label: 'College Culturals' },
+  { id: 'movies', label: 'Movies' },
+  { id: 'social-gatherings', label: 'Social Gatherings' },
+];
 
-const matchesQuery = (event, q) =>
-  !q || [event.title, event.venue, event.area, event.category].some((field) => field.toLowerCase().includes(q));
+const matchesQuery = (event, q) => {
+  if (!q) return true;
+  if ([event.title, event.venue, event.area, event.category, event.description, event.full_description]
+    .some((field) => field && field.toLowerCase().includes(q))) {
+    return true;
+  }
+  if (Array.isArray(event.schedule)) {
+    return event.schedule.some((slot) =>
+      [slot?.artist, slot?.title, slot?.role, slot?.accompanists, slot?.stage]
+        .some((v) => v && String(v).toLowerCase().includes(q)),
+    );
+  }
+  return false;
+};
 
 const matchesBudget = (event, budget) =>
   budget === 'All' || (budget === 'Free' ? event.isFree : !event.isFree);
@@ -106,7 +126,6 @@ export default function UnifiedEventsDirectory({ theme }) {
   const { slug } = useParams();
   const landing = slug ? LANDINGS[slug] || null : null;
   const activeCategory = landing?.category || 'all';
-  const [isCategoryOverlayOpen, setIsCategoryOverlayOpen] = useState(false);
   const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'split' | 'map'
   const [timeFilter, setTimeFilter] = useState(() => landing?.time || 'all');
 
@@ -131,10 +150,23 @@ export default function UnifiedEventsDirectory({ theme }) {
   const [budget, setBudget] = useState('All');
   const [area, setArea] = useState('All');
 
-  const [selectedEvent, setSelectedEvent] = useState(null); // Full drawer
-  const [focusedEventId, setFocusedEventId] = useState(null); // Active pin/card highlight
+  const [selectedEventId, setSelectedEventId] = useState(() => {
+    const id = new URLSearchParams(window.location.search).get('id');
+    const parsed = id ? parseInt(id, 10) : NaN;
+    return Number.isNaN(parsed) ? null : parsed;
+  });
+  const [focusedEventId, setFocusedEventId] = useState(selectedEventId);
   const [visibleMapEventIds, setVisibleMapEventIds] = useState(null);
   const [filterByMapBounds, setFilterByMapBounds] = useState(false);
+
+  const selectedEvent = useMemo(
+    () => (selectedEventId == null ? null : eventsByDate.find((e) => e.id === selectedEventId) || null),
+    [eventsByDate, selectedEventId],
+  );
+  const setSelectedEvent = useCallback((ev) => {
+    setSelectedEventId(ev ? ev.id : null);
+    if (ev) setFocusedEventId(ev.id);
+  }, []);
 
   const carouselRef = useRef(null);
   const mapViewRef = useRef(null);
@@ -160,6 +192,14 @@ export default function UnifiedEventsDirectory({ theme }) {
 
   const pageTitle = landing?.heading || CATEGORY_TITLES[activeCategory] || 'All Experiences';
 
+  const categoryCounts = useMemo(() => {
+    const counts = { all: eventsByDate.length };
+    for (const ev of eventsByDate) {
+      counts[ev.category] = (counts[ev.category] || 0) + 1;
+    }
+    return counts;
+  }, [eventsByDate]);
+
   const categoryEvents = useMemo(() => {
     if (activeCategory === 'all') return eventsByDate;
     return eventsByDate.filter((e) => e.category === activeCategory);
@@ -167,7 +207,7 @@ export default function UnifiedEventsDirectory({ theme }) {
 
   const AREA_OPTIONS = useMemo(
     () => [
-      { value: 'All', label: 'All neighbourhoods' },
+      { value: 'All', label: 'All areas' },
       ...[...new Set(categoryEvents.map((event) => event.area))].sort().map((a) => ({ value: a, label: a })),
     ],
     [categoryEvents],
@@ -179,19 +219,7 @@ export default function UnifiedEventsDirectory({ theme }) {
     return categoryEvents.filter((event) => matchesTime(event, range));
   }, [categoryEvents, landing]);
 
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const id = params.get('id');
-    if (id) {
-      const event = eventsByDate.find((e) => e.id === parseInt(id, 10));
-      if (event) {
-        setSelectedEvent(event);
-        setFocusedEventId(event.id);
-      }
-    }
-  }, [eventsByDate]);
-
-  const closeEvent = useCallback(() => setSelectedEvent(null), []);
+  const closeEvent = useCallback(() => setSelectedEventId(null), []);
 
   // Keep the open event in the address bar (?id=N) so it can be shared and indexed.
   useEffect(() => {
@@ -239,6 +267,9 @@ export default function UnifiedEventsDirectory({ theme }) {
     );
   }, []);
 
+  // Reset area filter if switching categories drops the selected area
+  const effectiveArea = AREA_OPTIONS.some((o) => o.value === area) ? area : 'All';
+
   const visibleEvents = useMemo(() => {
     const q = query.trim().toLowerCase();
     const range = timeWindow(timeFilter);
@@ -246,7 +277,7 @@ export default function UnifiedEventsDirectory({ theme }) {
       const basicMatch =
         matchesQuery(event, q) &&
         matchesBudget(event, budget) &&
-        matchesArea(event, area) &&
+        matchesArea(event, effectiveArea) &&
         matchesTime(event, range);
 
       if (!basicMatch) return false;
@@ -255,34 +286,12 @@ export default function UnifiedEventsDirectory({ theme }) {
       }
       return true;
     });
-  }, [categoryEvents, query, budget, area, timeFilter, boundsIds]);
-
-  // Compute live Chennai stats
-  const stats = useMemo(() => {
-    const areaCounts = {};
-    visibleEvents.forEach((ev) => {
-      areaCounts[ev.area] = (areaCounts[ev.area] || 0) + 1;
-    });
-    let topArea = 'Chennai';
-    let maxCount = 0;
-    Object.entries(areaCounts).forEach(([ar, cnt]) => {
-      if (cnt > maxCount) {
-        maxCount = cnt;
-        topArea = ar;
-      }
-    });
-    return {
-      total: visibleEvents.length,
-      areasCount: Object.keys(areaCounts).length,
-      topArea: maxCount > 0 ? topArea : null,
-      topCount: maxCount,
-    };
-  }, [visibleEvents]);
+  }, [categoryEvents, query, budget, effectiveArea, timeFilter, boundsIds]);
 
   const hasFilters =
     Boolean(query.trim()) ||
     budget !== 'All' ||
-    area !== 'All' ||
+    effectiveArea !== 'All' ||
     timeFilter !== 'all' ||
     activeCategory !== 'all' ||
     filterByMapBounds;
@@ -333,23 +342,22 @@ export default function UnifiedEventsDirectory({ theme }) {
     >
       <main className="mx-auto w-full px-4 pb-12 sm:px-6 sm:pb-24 lg:px-12 xl:px-16 2xl:px-24">
         {/* Header Section */}
-        <section className="pb-5 pt-5 sm:pb-8 sm:pt-14">
+        <section className="pb-4 pt-5 sm:pb-6 sm:pt-12">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <button
               type="button"
               onClick={() => navigate('/')}
-              className="group inline-flex cursor-pointer items-center gap-3 text-sm transition-colors hover:text-teal-700 focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-teal-600 dark:hover:text-teal-400"
+              className="group inline-flex cursor-pointer items-center gap-2.5 text-sm text-muted transition-colors hover:text-teal-700 focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-teal-600 dark:hover:text-teal-400"
             >
               <ArrowLeft
                 className="size-4 transition-transform duration-300 group-hover:-translate-x-1"
                 strokeWidth={1.25}
               />
-              <span className="hidden sm:inline">Back to Home</span>
-              <span className="sm:hidden">Back</span>
+              <span>Home</span>
             </button>
 
             {/* View Mode Switcher */}
-            <div className="flex items-center gap-1 rounded-sm border border-line p-1 bg-ink/[0.02] dark:bg-bone/[0.02] shadow-sm">
+            <div className="flex items-center gap-1 border border-line p-1 bg-ink/[0.02] dark:bg-bone/[0.02]">
               <button
                 type="button"
                 onClick={() => setViewMode('grid')}
@@ -372,7 +380,7 @@ export default function UnifiedEventsDirectory({ theme }) {
                 }`}
               >
                 <Columns2 className="size-3.5" />
-                <span className="hidden sm:inline">Split</span>
+                <span>Split</span>
               </button>
               <button
                 type="button"
@@ -389,64 +397,61 @@ export default function UnifiedEventsDirectory({ theme }) {
             </div>
           </div>
 
-          <div className="mt-5 flex flex-wrap items-baseline justify-between gap-3 sm:mt-8 sm:gap-4">
-            <div>
-              <p className="flex items-center gap-3 text-[11px] uppercase tracking-[0.3em] text-muted">
-                <span className="h-px w-8 bg-yellow-600 dark:bg-yellow-500" />
-                Curated Chennai listings · 2026
-              </p>
-              <motion.h1
-                key={pageTitle}
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="mt-3 font-display text-5xl leading-[0.85] uppercase tracking-[0.02em] sm:mt-4 sm:text-8xl"
-              >
-                {pageTitle}
-              </motion.h1>
-              {landing && <p className="mt-3 max-w-xl font-serif italic text-muted sm:mt-4">{landing.intro}</p>}
-            </div>
-
-            {/* Live Stats Badge */}
-            <div className="flex items-center gap-3 border border-line px-3 py-2 text-xs italic text-muted sm:px-4">
-              <Sparkles className="size-3.5 text-teal-600 dark:text-teal-400" />
-              <span>
-                <strong className="not-italic text-ink dark:text-bone">{stats.total}</strong> active listings across{' '}
-                <strong className="not-italic text-ink dark:text-bone">{stats.areasCount}</strong> areas
-                {stats.topArea && (
-                  <>
-                    {' · '}busiest: <span className="text-teal-700 dark:text-teal-400 not-italic font-semibold">{stats.topArea}</span>
-                  </>
-                )}
-              </span>
-            </div>
+          <div className="mt-5 sm:mt-7">
+            <motion.h1
+              key={pageTitle}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="font-display text-5xl leading-[0.88] uppercase tracking-[0.02em] sm:text-7xl"
+            >
+              {pageTitle}
+            </motion.h1>
+            {landing && <p className="mt-2.5 max-w-xl font-serif italic text-muted sm:mt-3">{landing.intro}</p>}
           </div>
         </section>
 
-        {/* Filter Controls Bar */}
-        <section aria-label="Filters" className="border-y border-line py-4 sm:py-5 transition-colors duration-200">
-          <div className="flex flex-col gap-4 sm:gap-6 lg:flex-row lg:items-end lg:gap-8">
-            <div className="flex items-end gap-3 lg:contents">
-            <button
-              onClick={() => setIsCategoryOverlayOpen(true)}
-              className="group flex h-10 shrink-0 cursor-pointer items-center justify-center gap-2 border border-line bg-transparent px-3 font-serif sm:gap-3 sm:px-5 text-base italic text-ink transition-colors hover:border-teal-700 hover:text-teal-800 dark:text-bone dark:hover:border-teal-400 dark:hover:text-teal-300"
-            >
-              <Grid2X2 className="h-4 w-4 opacity-70 group-hover:opacity-100" strokeWidth={1.5} />
-              Categories
-              {activeCategory !== 'all' && (
-                <span className="ml-1 size-2 rounded-full bg-teal-600 dark:bg-teal-400" />
-              )}
-            </button>
+        {/* Always-Visible Category Tabs */}
+        <nav aria-label="Event categories" className="-mx-4 border-b border-line px-4 sm:mx-0 sm:px-0">
+          <div role="tablist" className="flex items-center gap-5 overflow-x-auto no-scrollbar sm:gap-7">
+            {CATEGORY_TABS.map((cat) => {
+              const isActive = activeCategory === cat.id;
+              const count = categoryCounts[cat.id] || 0;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setActiveCategory(cat.id)}
+                  className={`-mb-px flex shrink-0 cursor-pointer items-baseline gap-2 border-b-2 pb-3 pt-1 text-xs uppercase tracking-[0.18em] transition-colors sm:text-sm ${
+                    isActive
+                      ? 'border-teal-700 font-medium text-ink dark:border-teal-400 dark:text-bone'
+                      : 'border-transparent text-muted hover:text-ink dark:hover:text-bone'
+                  }`}
+                >
+                  <span>{cat.label}</span>
+                  <span className={`tabular-nums text-[11px] ${isActive ? 'text-teal-700 dark:text-teal-400' : 'opacity-60'}`}>
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
 
+        {/* Calm Single-Row Filter Toolbar */}
+        <section aria-label="Filters" className="border-b border-line py-3.5 sm:py-4 transition-colors duration-200">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:gap-5">
             {/* Search Input */}
-            <label className="flex min-w-0 flex-1 items-center gap-3 border-b border-line pb-2 transition-colors duration-300 focus-within:border-teal-700 dark:focus-within:border-teal-400">
-              <span className="sr-only">Search events</span>
-              <Search className="size-4 shrink-0 text-muted" strokeWidth={1.25} />
+            <label className="flex min-w-0 flex-1 items-center gap-2.5 border border-line px-3 py-2 transition-colors focus-within:border-teal-700 dark:focus-within:border-teal-400">
+              <span className="sr-only">Search events, artists, or venues</span>
+              <Search className="size-4 shrink-0 text-muted" strokeWidth={1.5} />
               <input
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search events & venues"
-                className="w-full bg-transparent py-1 outline-none placeholder:italic placeholder:text-muted"
+                placeholder="Search events, artists, or venues"
+                className="w-full bg-transparent text-sm outline-none placeholder:italic placeholder:text-muted"
               />
               {query && (
                 <button
@@ -455,60 +460,73 @@ export default function UnifiedEventsDirectory({ theme }) {
                   aria-label="Clear search"
                   className="cursor-pointer text-muted transition-colors hover:text-ink dark:hover:text-bone"
                 >
-                  <X className="size-4" strokeWidth={1.25} />
+                  <X className="size-4" strokeWidth={1.5} />
                 </button>
               )}
             </label>
-            </div>
 
-            {/* Time Filter Chips */}
-            <div className="-mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-1 no-scrollbar sm:mx-0 sm:px-0">
-              {TIME_FILTERS.map((tf) => {
-                const isActive = timeFilter === tf.id;
-                return (
-                  <button
-                    key={tf.id}
-                    type="button"
-                    onClick={() => chooseTime(tf.id)}
-                    className={`cursor-pointer whitespace-nowrap px-3 py-1.5 text-xs font-serif transition-colors border ${
-                      isActive
-                        ? 'border-teal-700 bg-teal-700/10 text-teal-800 dark:border-teal-400 dark:bg-teal-400/10 dark:text-teal-300 font-semibold'
-                        : 'border-line text-muted hover:border-ink/40 dark:hover:border-bone/40'
-                    }`}
-                  >
-                    {tf.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Select Dropdowns */}
-            <div className="grid grid-cols-2 gap-x-5 gap-y-4 sm:flex sm:flex-wrap sm:items-end sm:gap-x-8">
-              <div className="min-w-0 sm:w-36">
-                <Select
-                  label="Budget"
-                  value={budget}
-                  options={BUDGETS.map((name) => ({ value: name, label: name }))}
-                  onChange={setBudget}
-                />
+            {/* When + Area + Budget */}
+            <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                {TIME_FILTERS.map((tf) => {
+                  const isActive = timeFilter === tf.id;
+                  return (
+                    <button
+                      key={tf.id}
+                      type="button"
+                      onClick={() => chooseTime(tf.id)}
+                      className={`cursor-pointer whitespace-nowrap border px-3 py-1.5 text-xs transition-colors ${
+                        isActive
+                          ? 'border-ink bg-ink text-ivory dark:border-bone dark:bg-bone dark:text-ink font-medium'
+                          : 'border-line text-muted hover:border-ink/40 hover:text-ink dark:hover:border-bone/40 dark:hover:text-bone'
+                      }`}
+                    >
+                      {tf.label}
+                    </button>
+                  );
+                })}
               </div>
 
-              <div className="min-w-0 sm:w-52">
-                <Select label="Area" value={area} options={AREA_OPTIONS} onChange={setArea} />
+              <div className="flex flex-1 items-center gap-2 sm:flex-initial">
+                <select
+                  aria-label="Filter by area"
+                  value={effectiveArea}
+                  onChange={(e) => setArea(e.target.value)}
+                  className="min-w-0 flex-1 cursor-pointer border border-line bg-ivory px-2.5 py-1.5 text-xs text-ink outline-none transition-colors hover:border-ink/40 focus:border-teal-700 sm:w-40 sm:flex-initial dark:bg-ink dark:text-bone dark:hover:border-bone/40 dark:focus:border-teal-400"
+                >
+                  {AREA_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Filter by budget"
+                  value={budget}
+                  onChange={(e) => setBudget(e.target.value)}
+                  className="cursor-pointer border border-line bg-ivory px-2.5 py-1.5 text-xs text-ink outline-none transition-colors hover:border-ink/40 focus:border-teal-700 dark:bg-ink dark:text-bone dark:hover:border-bone/40 dark:focus:border-teal-400"
+                >
+                  {BUDGETS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
           </div>
         </section>
 
         {/* Status Bar */}
-        <div className="flex items-baseline justify-between gap-4 py-4 text-sm sm:py-5">
+        <div className="flex items-baseline justify-between gap-4 py-3.5 text-sm sm:py-4">
           <div className="flex items-center gap-4">
             <p className="italic text-muted">
               Showing <span className="not-italic tabular-nums text-ink dark:text-bone font-semibold">{visibleEvents.length}</span> of{' '}
-              {categoryEvents.length} events
+              {categoryEvents.length} {categoryEvents.length === 1 ? 'event' : 'events'}
             </p>
             {viewMode === 'map' && (
-              <label className="hidden sm:flex items-center gap-2 cursor-pointer text-xs text-muted hover:text-ink dark:hover:text-bone transition-colors ml-4 border-l border-line pl-4">
+              <label className="hidden sm:flex items-center gap-2 cursor-pointer text-xs text-muted hover:text-ink dark:hover:text-bone transition-colors ml-2 border-l border-line pl-4">
                 <input
                   type="checkbox"
                   checked={filterByMapBounds}
@@ -526,8 +544,7 @@ export default function UnifiedEventsDirectory({ theme }) {
               onClick={resetFilters}
               className="shrink-0 cursor-pointer underline decoration-line underline-offset-4 transition-colors hover:text-teal-700 hover:decoration-current dark:hover:text-teal-400 text-xs uppercase tracking-wider"
             >
-              <span className="sm:hidden">Clear</span>
-              <span className="hidden sm:inline">Clear all filters</span>
+              Clear filters
             </button>
           )}
         </div>
@@ -776,17 +793,6 @@ export default function UnifiedEventsDirectory({ theme }) {
           </ul>
         </nav>
       </main>
-
-      {/* Category Overlay */}
-      <AnimatePresence>
-        {isCategoryOverlayOpen && (
-          <CategoryBentoOverlay
-            activeCategory={activeCategory}
-            onSelectCategory={(categoryId) => setActiveCategory(categoryId)}
-            onClose={() => setIsCategoryOverlayOpen(false)}
-          />
-        )}
-      </AnimatePresence>
 
       {/* Event Details Drawer */}
       {createPortal(

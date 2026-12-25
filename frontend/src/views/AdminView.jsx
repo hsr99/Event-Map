@@ -12,8 +12,11 @@ import {
   Lock,
   LogOut,
   MapPin,
+  Plus,
   RefreshCw,
   Trash2,
+  Upload,
+  X,
 } from 'lucide-react';
 import ChennaiMap from '../components/ChennaiMap';
 import SourcesPanel from './admin/SourcesPanel';
@@ -152,6 +155,20 @@ const toDraft = (ev) => ({
   contact_phone: ev.contact_phone || '',
   instagram: ev.instagram || '',
   description: ev.description || '',
+  full_description: ev.full_description || '',
+  schedule: Array.isArray(ev.schedule)
+    ? ev.schedule.map((s) => ({
+        date: s.date || '',
+        time: s.time || '',
+        artist: s.artist || s.title || '',
+        role: s.role || '',
+        accompanists: s.accompanists || '',
+        stage: s.stage || '',
+        price: s.price != null ? String(s.price) : '',
+        is_free: s.is_free === true,
+        booking_link: s.booking_link || '',
+      }))
+    : [],
   is_featured: Boolean(ev.is_featured),
   lat: ev.lat ?? '',
   lng: ev.lng ?? '',
@@ -160,8 +177,29 @@ const toDraft = (ev) => ({
 // Only send what changed, in the shape the API expects.
 const changesFrom = (original, draft) => {
   const out = {};
-  for (const key of ['title', 'category', 'venue', 'area', 'date', 'end_date', 'prize_pool', 'booking_link', 'website_url', 'contact_phone', 'instagram', 'description']) {
+  for (const key of ['title', 'category', 'venue', 'area', 'date', 'end_date', 'prize_pool', 'booking_link', 'website_url', 'contact_phone', 'instagram', 'description', 'full_description']) {
     if (draft[key] !== original[key]) out[key] = draft[key];
+  }
+  if (JSON.stringify(draft.schedule) !== JSON.stringify(original.schedule)) {
+    out.schedule = draft.schedule
+      .filter((s) => (s.artist || '').trim())
+      .map((s) => {
+        const slot = { artist: s.artist.trim() };
+        if (s.date.trim()) slot.date = s.date.trim();
+        if (s.time.trim()) slot.time = s.time.trim();
+        if (s.role.trim()) slot.role = s.role.trim();
+        if (s.accompanists.trim()) slot.accompanists = s.accompanists.trim();
+        if (s.stage.trim()) slot.stage = s.stage.trim();
+        if (s.booking_link.trim()) slot.booking_link = s.booking_link.trim();
+        if (s.is_free) {
+          slot.is_free = true;
+          slot.price = 0;
+        } else if (s.price !== '') {
+          slot.price = Number(s.price);
+          slot.is_free = slot.price === 0;
+        }
+        return slot;
+      });
   }
   if (draft.is_featured !== original.is_featured) out.is_featured = draft.is_featured;
   if (draft.is_free !== original.is_free || draft.price !== original.price) {
@@ -328,6 +366,21 @@ function EventEditor({ event, token, theme, open, onToggle, onChanged, onRemoved
       onChanged(res.event, msg);
     });
 
+  const uploadPoster = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    run('poster', async () => {
+      const form = new FormData();
+      form.append('poster', file);
+      const updated = await adminRequest(token, `/api/admin/events/${event.id}/poster`, {
+        method: 'POST',
+        body: form,
+      });
+      onChanged(updated, 'Poster updated.');
+    });
+  };
+
   const remove = () =>
     run('delete', async () => {
       await adminRequest(token, `/api/admin/events/${event.id}`, { method: 'DELETE' });
@@ -419,14 +472,35 @@ function EventEditor({ event, token, theme, open, onToggle, onChanged, onRemoved
         <div className="grid grid-cols-1 gap-8 border-t border-line p-4 sm:p-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
           <div className="space-y-4">
             {event.image_url ? (
-              <a href={event.image_url} target="_blank" rel="noreferrer" className="group block">
-                <img src={event.image_url} alt={`Poster for ${event.title || 'submission'}`} className="w-full border border-line" />
-                <span className="mt-2 inline-flex items-center gap-1 text-xs text-muted group-hover:text-teal-700 dark:group-hover:text-teal-400">
-                  Open full size <ExternalLink className="size-3" />
-                </span>
-              </a>
+              <div>
+                <a href={event.image_url} target="_blank" rel="noreferrer" className="group block">
+                  <img src={event.image_url} alt={`Poster for ${event.title || 'submission'}`} className="w-full border border-line" />
+                </a>
+                <div className="mt-2 flex flex-wrap items-center gap-4 text-xs text-muted">
+                  <a
+                    href={event.image_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 hover:text-teal-700 dark:hover:text-teal-400"
+                  >
+                    Open full size <ExternalLink className="size-3" />
+                  </a>
+                  <label className="inline-flex cursor-pointer items-center gap-1 hover:text-teal-700 dark:hover:text-teal-400">
+                    {busy === 'poster' ? <Loader2 className="size-3 animate-spin" /> : <Upload className="size-3" />}
+                    <span>{busy === 'poster' ? 'Uploading…' : 'Replace poster'}</span>
+                    <input type="file" accept="image/*" onChange={uploadPoster} disabled={Boolean(busy)} className="sr-only" />
+                  </label>
+                </div>
+              </div>
             ) : (
-              <p className="border border-dashed border-line p-6 text-center text-sm italic text-muted">No poster</p>
+              <div className="flex flex-col items-center justify-center gap-3 border border-dashed border-line p-6 text-center">
+                <p className="text-sm italic text-muted">No poster</p>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 border border-line px-3 py-1.5 text-xs uppercase tracking-wider text-ink transition-colors hover:border-teal-700 hover:text-teal-700 dark:text-bone dark:hover:border-teal-400 dark:hover:text-teal-400">
+                  {busy === 'poster' ? <Loader2 className="size-3.5 animate-spin" /> : <Upload className="size-3.5" />}
+                  <span>{busy === 'poster' ? 'Uploading…' : 'Upload poster'}</span>
+                  <input type="file" accept="image/*" onChange={uploadPoster} disabled={Boolean(busy)} className="sr-only" />
+                </label>
+              </div>
             )}
             <dl className="space-y-2 text-sm">
               <div>
@@ -588,7 +662,7 @@ function EventEditor({ event, token, theme, open, onToggle, onChanged, onRemoved
               Shown publicly as the event's button: booking link first, then official website / Instagram post (Know more), then Instagram profile, then phone.
             </p>
             <div>
-              <label className={labelClass} htmlFor={`desc-${event.id}`}>Description</label>
+              <label className={labelClass} htmlFor={`desc-${event.id}`}>Short description</label>
               <textarea
                 id={`desc-${event.id}`}
                 rows={3}
@@ -597,6 +671,146 @@ function EventEditor({ event, token, theme, open, onToggle, onChanged, onRemoved
                 className="w-full border border-line bg-transparent p-2 font-serif text-sm outline-none focus:border-teal-700 dark:focus:border-teal-400"
               />
             </div>
+
+            <details open={Boolean(draft.full_description)} className="border border-line p-3 text-sm">
+              <summary className="cursor-pointer text-xs uppercase tracking-widest text-muted hover:text-ink dark:hover:text-bone">
+                Full details (Read more, optional)
+              </summary>
+              <textarea
+                id={`full-desc-${event.id}`}
+                rows={4}
+                value={draft.full_description}
+                onChange={set('full_description')}
+                placeholder="Extra rules, inclusions, highlights, or artist notes shown behind 'Read full details'..."
+                className="mt-3 w-full border border-line bg-transparent p-2 font-serif text-sm outline-none focus:border-teal-700 dark:focus:border-teal-400"
+              />
+            </details>
+
+            <details open={draft.schedule.length > 0} className="border border-line p-3 text-sm">
+              <summary className="cursor-pointer text-xs uppercase tracking-widest text-muted hover:text-ink dark:hover:text-bone">
+                Programme / Lineup ({draft.schedule.length} {draft.schedule.length === 1 ? 'session' : 'sessions'})
+              </summary>
+              <div className="mt-3 space-y-3">
+                {draft.schedule.map((slot, idx) => {
+                  const updateSlot = (field, val) =>
+                    setDraft((d) => ({
+                      ...d,
+                      schedule: d.schedule.map((item, i) => (i === idx ? { ...item, [field]: val } : item)),
+                    }));
+                  const removeSlot = () =>
+                    setDraft((d) => ({ ...d, schedule: d.schedule.filter((_, i) => i !== idx) }));
+                  return (
+                    <div key={idx} className="space-y-2 border border-line p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] uppercase tracking-widest text-muted">Session #{idx + 1}</span>
+                        <button
+                          type="button"
+                          onClick={removeSlot}
+                          aria-label={`Remove session ${idx + 1}`}
+                          className="cursor-pointer text-muted hover:text-rose-600"
+                        >
+                          <X className="size-3.5" />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        <input
+                          type="date"
+                          value={slot.date}
+                          onChange={(e) => updateSlot('date', e.target.value)}
+                          aria-label="Session date"
+                          className="border-b border-line bg-transparent py-1 text-xs outline-none focus:border-teal-700 dark:focus:border-teal-400"
+                        />
+                        <input
+                          type="time"
+                          value={slot.time}
+                          onChange={(e) => updateSlot('time', e.target.value)}
+                          aria-label="Session time"
+                          className="border-b border-line bg-transparent py-1 text-xs outline-none focus:border-teal-700 dark:focus:border-teal-400"
+                        />
+                        <input
+                          value={slot.role}
+                          onChange={(e) => updateSlot('role', e.target.value)}
+                          placeholder="Role (e.g. Vocal)"
+                          className="border-b border-line bg-transparent py-1 text-xs outline-none focus:border-teal-700 dark:focus:border-teal-400"
+                        />
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <input
+                          value={slot.artist}
+                          onChange={(e) => updateSlot('artist', e.target.value)}
+                          placeholder="Artist or session name"
+                          className="border-b border-line bg-transparent py-1 text-sm outline-none focus:border-teal-700 dark:focus:border-teal-400"
+                        />
+                        <input
+                          value={slot.accompanists}
+                          onChange={(e) => updateSlot('accompanists', e.target.value)}
+                          placeholder="Accompanists (e.g. Violin, Mridangam)"
+                          className="border-b border-line bg-transparent py-1 text-xs outline-none focus:border-teal-700 dark:focus:border-teal-400"
+                        />
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_5rem_auto_1fr] sm:items-center">
+                        <input
+                          value={slot.stage}
+                          onChange={(e) => updateSlot('stage', e.target.value)}
+                          placeholder="Stage / Hall"
+                          className="border-b border-line bg-transparent py-1 text-xs outline-none focus:border-teal-700 dark:focus:border-teal-400"
+                        />
+                        <input
+                          type="number"
+                          min="0"
+                          disabled={slot.is_free}
+                          value={slot.is_free ? '' : slot.price}
+                          onChange={(e) => updateSlot('price', e.target.value)}
+                          placeholder="₹ Price"
+                          className="border-b border-line bg-transparent py-1 text-xs outline-none disabled:opacity-40 focus:border-teal-700 dark:focus:border-teal-400"
+                        />
+                        <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted">
+                          <input
+                            type="checkbox"
+                            checked={slot.is_free}
+                            onChange={(e) => updateSlot('is_free', e.target.checked)}
+                            className="size-3.5 accent-teal-600"
+                          />
+                          Free
+                        </label>
+                        <input
+                          type="url"
+                          value={slot.booking_link}
+                          onChange={(e) => updateSlot('booking_link', e.target.value)}
+                          placeholder="Slot booking link (optional)"
+                          className="border-b border-line bg-transparent py-1 text-xs outline-none focus:border-teal-700 dark:focus:border-teal-400"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraft((d) => ({
+                      ...d,
+                      schedule: [
+                        ...d.schedule,
+                        {
+                          date: (d.date || '').slice(0, 10),
+                          time: '',
+                          artist: '',
+                          role: '',
+                          accompanists: '',
+                          stage: '',
+                          price: '',
+                          is_free: false,
+                          booking_link: '',
+                        },
+                      ],
+                    }))
+                  }
+                  className="inline-flex cursor-pointer items-center gap-1.5 border border-line px-3 py-1.5 text-xs uppercase tracking-wider text-muted transition-colors hover:border-ink/40 hover:text-ink dark:hover:border-bone/40 dark:hover:text-bone"
+                >
+                  <Plus className="size-3.5" /> Add artist / session
+                </button>
+              </div>
+            </details>
             <label className="flex cursor-pointer items-center gap-2 text-sm">
               <input type="checkbox" checked={draft.is_featured} onChange={set('is_featured')} className="size-4 accent-teal-600" />
               Feature on the home page
