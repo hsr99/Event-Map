@@ -40,5 +40,5 @@ export const formatTimeRange = (start, end) => {
 export const formatPrice = (event) => {
   if (event.isFree) return 'Free';
   const amount = Number(event.price || 0);
-  return amount > 0 ? `₹${amount.toLocaleString('en-IN')}` : 'Paid';
+  return amount > 0 ? `₹${amount.toLocaleString('en-IN')}` : 'Check price';
 };

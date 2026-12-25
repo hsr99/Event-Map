@@ -15,6 +15,7 @@ WEB_INTERVAL = timedelta(hours=6)
 INSTAGRAM_COOLDOWN = timedelta(hours=4)
 INSTAGRAM_BLOCK_COOLDOWN = timedelta(hours=24)
 AGENT_ONLINE_WINDOW = timedelta(minutes=2)
+STALE_RUN_AFTER = timedelta(hours=2)  # a run still "running" after this died without finishing
 AGENT_NAME = "instagram_local"
 
 
@@ -107,7 +108,9 @@ def instagram_cooldown_left(
     for r in runs:
         if r.get("status") == "cancelled":
             continue
-        if r.get("status") in ("queued", "running"):
+        started = _parse_ts(r.get("started_at"))
+        stale = r.get("status") == "running" and started and now - started > STALE_RUN_AFTER
+        if r.get("status") in ("queued", "running") and not stale:
             return timedelta(minutes=1), "An Instagram scrape is already queued or running."
         ref = _parse_ts(r.get("finished_at") or r.get("started_at") or r.get("queued_at"))
         if not ref:

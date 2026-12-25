@@ -60,7 +60,8 @@ information and return ONLY a valid JSON object with these exact keys:
   "time":          string | null,   // 24-h HH:MM start time
   "time_end":      string | null,   // 24-h HH:MM end time or null
   "venue":         string | null,   // venue / place name
-  "area":          string | null,   // Chennai locality e.g. "Velachery", "T Nagar"
+  "area":          string | null,   // Chennai neighbourhood, see the area rules below
+  "weekday":       string | null,   // day of the week if printed, e.g. "Saturday"
   "ticket_price":  string | null,   // e.g. "Free", "Rs.299", "Rs.199-Rs.499"
   "prize_pool":    string | null,   // prize pool or cash prizes if advertised, e.g. "₹15,000", "₹3,000 + Trophy", else null
   "booking_link":  string | null,   // registration / booking URL if present
@@ -101,6 +102,17 @@ Rules:
 - If unsure about a field, set it to null and confidence to 0.0.
 - For dates: if the year is not printed, infer it from the reference date supplied.
 - For prices: if free, return "Free".
+- "venue" keeps the full place name and address as written.
+- "area" is the one neighbourhood the venue is in, taken from the text. Addresses
+  run from small to big, so it is usually the neighbourhood named closest to
+  "Chennai". Long roads (ECR, OMR, GST Road) are not neighbourhoods: use one only
+  if no neighbourhood is named. Never guess an area that isn't supported by the text.
+  Examples (address -> area):
+    "VGP, Shollinganallur, ECR Road, Injambakkam, Chennai" -> "Injambakkam"
+    "Phoenix Marketcity, Velachery Main Road, Chennai"     -> "Velachery"
+    "The Hive, 12 Anna Salai, near Teynampet metro"        -> "Teynampet"
+    "Sea Breeze Resort, ECR, Chennai"                      -> "ECR"
+    "Grand Hall, Chennai"                                  -> null
 - Return ONLY the JSON object with no markdown fences or explanation.
 """
 
@@ -152,7 +164,7 @@ def image_to_data_url(img: Image.Image) -> str:
 # --------------------------------------------------------------------------- #
 REQUIRED_FIELDS = [
     "event_name", "date", "date_end", "time", "time_end",
-    "venue", "area", "ticket_price", "prize_pool", "booking_link", "website_url",
+    "venue", "area", "weekday", "ticket_price", "prize_pool", "booking_link", "website_url",
     "category", "description", "full_description", "schedule", "contact_phone", "instagram",
 ]
 CONFIDENCE_FIELDS = [

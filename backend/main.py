@@ -28,9 +28,11 @@ from pydantic import BaseModel
 
 from backend import dedupe, store
 from backend.classify import normalize_schedule
+from backend.confidence import assess
 from backend.contacts import normalize_instagram, normalize_link, normalize_phone
+from backend.places import remember_venue
 from backend.extractor import extract_poster_details
-from backend.geocoder import resolve_venue_coordinates
+from backend.geocoder import choose_area, resolve_venue_coordinates
 from backend.posters import MAX_POSTER_BYTES, InvalidPoster, inspect_poster
 from backend.ratelimit import client_ip, enforce, limiter
 from backend.scrapers import runs as scrape_runs
@@ -136,9 +138,7 @@ def locate(venue: Optional[str], area: Optional[str]) -> Tuple[Optional[str], Op
         return venue or None, area or None, {}
     geo = resolve_venue_coordinates(venue or "", area or "")
     venue = geo.get("venue") or venue or None
-    if geo["precision"] == "venue" or not area:
-        area = geo["area"]
-    return venue, area, geo
+    return venue, choose_area(area, geo), geo
 
 
 def from_extraction(details: Dict[str, Any]) -> Dict[str, Any]:
@@ -164,7 +164,7 @@ def from_extraction(details: Dict[str, Any]) -> Dict[str, Any]:
         sched = normalize_schedule(details.get("schedule"))
         if sched:
             out["schedule"] = sched
-    if raw.get("ticket_price"):
+    if details.get("price_known"):
         out["price"], out["is_free"] = details["price"], details["is_free"]
     for key, clean in (("booking_link", normalize_link), ("website_url", normalize_link),
                        ("contact_phone", normalize_phone), ("instagram", normalize_instagram)):
@@ -464,7 +464,7 @@ async def submit_event(
     elif "price" in found:
         event["price"], event["is_free"] = found["price"], found["is_free"]
     else:
-        event["price"], event["is_free"] = 0, True
+        event["price"], event["is_free"] = 0, False  # unknown, not free
 
     event["venue"], event["area"], geo = locate(event["venue"], event["area"])
     event["lat"], event["lng"] = geo.get("lat"), geo.get("lng")
@@ -476,6 +476,14 @@ async def submit_event(
         if match:
             raise HTTPException(status_code=409, detail=dedupe.duplicate_message(match))
         event["image_url"] = store.upload_poster(data, poster_info)
+
+    matches = dedupe.find_matches(event, poster_info.fingerprint if poster_info else None,
+                                  candidates if candidates is not None else store.dedupe_candidates())
+    extracted_raw = {
+        **(extracted_raw if isinstance(extracted_raw, dict) else {}),
+        "confidence": assess(event, precision=geo.get("precision") or "city", duplicates=matches,
+                             weekday=(extracted_raw or {}).get("weekday")),
+    }
 
     try:
         created = store.create_event(
@@ -651,6 +659,10 @@ def admin_edit_event(event_id: int, edit: EventEdit):
             raise HTTPException(status_code=422, detail="That pin is outside Chennai.")
         else:
             fields["lat"], fields["lng"] = lat, lng
+            moved = (lat, lng) != (current.get("lat"), current.get("lng"))
+            if moved:  # remember a corrected pin, so this venue is right next time
+                remember_venue(fields.get("venue", current.get("venue")),
+                               fields.get("area", current.get("area")), lat, lng, verified=True)
     elif "venue" in fields or "area" in fields:
         # Place changed and no pin given: re-pin from the new venue/area.
         venue = fields.get("venue", current.get("venue"))

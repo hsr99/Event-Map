@@ -18,7 +18,7 @@ import EventCard from './EventCard';
 import EventDrawer from './EventDrawer';
 import ChennaiMap from './ChennaiMap';
 import { useEvents } from '../data/eventsContext';
-import { formatDate, formatTime } from '../lib/format';
+import { formatDate, formatPrice, formatTime } from '../lib/format';
 import { eventDescription, eventJsonLd, usePageMeta } from '../lib/seo';
 import { LANDINGS, landingPath } from '../lib/landings';
 
@@ -222,16 +222,17 @@ export default function UnifiedEventsDirectory({ theme }) {
   const closeEvent = useCallback(() => setSelectedEventId(null), []);
 
   // Keep the open event in the address bar (?id=N) so it can be shared and indexed.
+  // Uses selectedEventId (not selectedEvent) so ?id=N isn't erased while events load.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const current = params.get('id');
-    const wanted = selectedEvent ? String(selectedEvent.id) : null;
+    const wanted = selectedEventId != null ? String(selectedEventId) : null;
     if (current === wanted) return;
     if (wanted) params.set('id', wanted);
     else params.delete('id');
     const search = params.toString();
     window.history.replaceState(window.history.state, '', `${window.location.pathname}${search ? `?${search}` : ''}`);
-  }, [selectedEvent]);
+  }, [selectedEventId]);
 
   usePageMeta(
     selectedEvent
@@ -601,7 +602,7 @@ export default function UnifiedEventsDirectory({ theme }) {
                             {event.category.replace('-', ' ')}
                           </span>
                           <span className="text-xs font-semibold tabular-nums text-muted">
-                            {event.isFree ? 'Free' : `₹${event.price}`}
+                            {formatPrice(event)}
                           </span>
                         </div>
 
@@ -723,7 +724,7 @@ export default function UnifiedEventsDirectory({ theme }) {
                               <span className="text-teal-700 dark:text-teal-400 font-semibold truncate">
                                 {event.area}
                               </span>
-                              <span>{event.isFree ? 'Free' : `₹${event.price}`}</span>
+                              <span>{formatPrice(event)}</span>
                             </div>
                             <h5 className="font-display text-base leading-tight tracking-wide group-hover:text-teal-700 dark:group-hover:text-teal-400 transition-colors line-clamp-1 mt-0.5">
                               {event.title}

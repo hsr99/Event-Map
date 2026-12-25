@@ -3,7 +3,7 @@ import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import { LocateFixed } from 'lucide-react';
-import { formatDate, formatTime } from '../lib/format';
+import { formatDate, formatPrice, formatTime } from '../lib/format';
 
 // Esri's Canvas tiles have real data up to zoom 16 around Chennai; beyond that the
 // server returns a "Map data not yet available" placeholder. Stop requesting tiles
@@ -275,7 +275,7 @@ export default function ChennaiMap({
         const props = e.features[0].properties;
 
         const isFree = props.isFree === true || props.isFree === 'true';
-        const priceLabel = isFree ? 'Free' : `₹${Number(props.price || 0).toLocaleString('en-IN')}`;
+        const priceLabel = formatPrice({ isFree, price: props.price });
 
         const html = `
           <div style="font-family: inherit; padding: 4px; min-width: 170px;">
